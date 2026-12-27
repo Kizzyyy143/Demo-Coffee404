@@ -52,6 +52,23 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  const socialLogin = async (provider, idToken, fullName = '') => {
+    setLoading(true);
+    try {
+      const data = await authAPI.socialLogin(provider, idToken, fullName);
+      const userData = { id: data.user_id, username: data.username, role: data.role };
+      localStorage.setItem('token', data.access_token);
+      localStorage.setItem('user', JSON.stringify(userData));
+      setToken(data.access_token);
+      setUser(userData);
+      return { success: true, user: userData };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.detail || `${provider} sign-in failed` };
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const logout = () => {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
@@ -73,6 +90,7 @@ export const AuthProvider = ({ children }) => {
         isCashier,
         login,
         register,
+        socialLogin,
         logout,
       }}
     >

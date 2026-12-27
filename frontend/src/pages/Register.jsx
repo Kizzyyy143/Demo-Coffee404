@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Coffee, Lock, User, Mail, Phone, AlertCircle, CheckCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import SocialAuthButtons from '../components/SocialAuthButtons';
 
 const formatError = (error) => {
   if (typeof error === 'string') return error;
@@ -24,7 +25,7 @@ const Register = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const { register, loading } = useAuth();
+  const { register, socialLogin, loading } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -63,6 +64,20 @@ const Register = () => {
     const result = await register(payload);
     if (result.success) setSuccess(true);
     else setError(formatError(result.error));
+  };
+
+  const handleSocialIdentity = async (provider, idToken, fullName) => {
+    if (loading) return;
+    setError('');
+    const result = await socialLogin(provider, idToken, fullName);
+    if (!result.success) {
+      setError(formatError(result.error));
+      return;
+    }
+    const destination = result.user.role === 'admin'
+      ? '/admin'
+      : ['cashier', 'employee'].includes(result.user.role) ? '/admin/payments' : '/menu';
+    navigate(destination, { replace: true });
   };
 
   return (
@@ -118,6 +133,9 @@ const Register = () => {
             {!loading && !success && <CheckCircle size={18} aria-hidden="true" />}
           </button>
         </form>
+
+        <div className="social-auth-divider"><span>or continue with</span></div>
+        <SocialAuthButtons onIdentityToken={handleSocialIdentity} onError={(message) => setError(message)} disabled={loading || success} />
 
         <div className="auth-footer-links"><span>Already have an account?</span><Link to="/login" className="auth-switch-link">Sign in</Link></div>
       </section>

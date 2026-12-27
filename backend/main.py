@@ -2,6 +2,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect
 
 from database import engine, Base, SessionLocal
 import models
@@ -17,6 +18,22 @@ from routers import (
     payments,
     reports
 )
+
+# Add nullable provider IDs to existing SQLite databases before metadata setup.
+def migrate_social_auth_columns():
+    if not inspect(engine).has_table("users"):
+        return
+    existing_columns = {column["name"] for column in inspect(engine).get_columns("users")}
+    with engine.begin() as connection:
+        if "google_sub" not in existing_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)")
+        if "apple_sub" not in existing_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN apple_sub VARCHAR(255)")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)")
+        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_apple_sub ON users (apple_sub)")
+
+
+migrate_social_auth_columns()
 
 # Initialize database schema
 Base.metadata.create_all(bind=engine)

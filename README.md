@@ -89,6 +89,18 @@ VITE_API_URL=http://localhost:8001/api
 
 Restart Vite after changing the environment file.
 
+### Google and Apple sign-in
+
+The register and sign-in pages support Google Identity Services and Sign in with Apple. Configure both client IDs before enabling provider sign-in:
+
+1. Copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_GOOGLE_CLIENT_ID` and `VITE_APPLE_CLIENT_ID`.
+2. Set `GOOGLE_CLIENT_ID` and `APPLE_CLIENT_ID` in the environment running FastAPI. The values must match the corresponding frontend IDs.
+3. In Google Cloud, use a Web application OAuth client and add the frontend origin (for local development, `http://localhost:5173`) as an authorized JavaScript origin.
+4. In Apple Developer, create a Sign in with Apple Services ID, enable web authentication, and register the frontend domain and exact return URL ending in `/register`. Apple requires a registered domain and does not accept `localhost` as the return URL host; use a registered HTTPS development domain. Set `VITE_APPLE_REDIRECT_URI` if the registered URL differs from the frontend origin plus `/register`.
+5. Restart Vite and FastAPI after setting the values.
+
+The API verifies provider identity tokens against Google's and Apple's signing keys before creating or signing in a customer account, and stores the provider subject so returning accounts are identified by the provider's stable user ID. Provider sign-in stays unavailable until the client IDs are configured. Never commit real client secrets or private keys; Apple web sign-in uses a Services ID client ID in this app.
+
 ## Demo access
 
 | Role | Login |

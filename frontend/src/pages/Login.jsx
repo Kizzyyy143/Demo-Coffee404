@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { Coffee, Lock, User, AlertCircle, Shield, Eye, EyeOff, ArrowRight } from 'lucide-react';
+import { Coffee, Lock, User, AlertCircle, Eye, EyeOff, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import SocialAuthButtons from '../components/SocialAuthButtons';
 
 const Login = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
-  const { login, loading } = useAuth();
+  const { login, socialLogin, loading } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -29,10 +30,18 @@ const Login = () => {
     }
   };
 
-  const handleFillDemoAdmin = () => {
-    setUsername('admin');
-    setPassword('admin123');
+  const handleSocialIdentity = async (provider, idToken, fullName) => {
+    if (loading) return;
     setError('');
+    const result = await socialLogin(provider, idToken, fullName);
+    if (!result.success) {
+      setError(typeof result.error === 'string' ? result.error : 'Social sign-in failed. Please try again.');
+      return;
+    }
+    const destination = result.user.role === 'admin'
+      ? '/admin'
+      : ['cashier', 'employee'].includes(result.user.role) ? '/admin/payments' : '/menu';
+    navigate(destination, { replace: true });
   };
 
   return (
@@ -82,11 +91,8 @@ const Login = () => {
           </button>
         </form>
 
-        <div className="demo-credentials-box">
-          <div className="demo-header"><Shield size={16} aria-hidden="true" /><span>Demo account</span></div>
-          <p>Use the sample administrator account to explore the dashboard.</p>
-          <button type="button" onClick={handleFillDemoAdmin} className="btn-fill-demo">Fill demo credentials</button>
-        </div>
+        <div className="social-auth-divider"><span>or continue with</span></div>
+        <SocialAuthButtons onIdentityToken={handleSocialIdentity} onError={(message) => setError(message)} disabled={loading} />
 
         <div className="auth-footer-links">
           <span>New to Coffee-404?</span>

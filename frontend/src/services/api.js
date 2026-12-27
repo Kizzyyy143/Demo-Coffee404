@@ -47,6 +47,10 @@ export const authAPI = {
     const res = await api.post('/auth/register', userData);
     return res.data;
   },
+  socialLogin: async (provider, idToken, fullName) => {
+    const res = await api.post(`/auth/${provider}`, { id_token: idToken, full_name: fullName || null });
+    return res.data;
+  },
   getMe: async () => {
     const res = await api.get('/auth/me');
     return res.data;

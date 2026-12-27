@@ -13,6 +13,8 @@ class User(Base):
     full_name = Column(String(100))
     role = Column(String(20), default="customer")  # admin, employee, customer
     phone = Column(String(20))
+    google_sub = Column(String(255), unique=True, index=True, nullable=True)
+    apple_sub = Column(String(255), unique=True, index=True, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 class Category(Base):

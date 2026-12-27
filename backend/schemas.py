@@ -29,6 +29,10 @@ class UserLogin(BaseModel):
     username: str
     password: str
 
+class SocialLoginRequest(BaseModel):
+    id_token: str
+    full_name: Optional[str] = None
+
 class UserResponse(UserBase):
     id: int
     created_at: datetime

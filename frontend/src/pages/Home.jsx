@@ -87,6 +87,27 @@ const Home = () => {
         <Discount readOnly subtotal={0} />
       </section>
 
+      <section className="brew-guide-section" aria-labelledby="brew-guide-title">
+        <div className="brew-guide-heading">
+          <span className="section-kicker">BREW GUIDE</span>
+          <h2 className="section-title" id="brew-guide-title">A good cup starts with a simple ratio</h2>
+          <p className="section-subtitle">Two easy single-serve recipes to make at home.</p>
+        </div>
+        <div className="brew-guide-grid">
+          <article className="brew-guide-card">
+            <span className="brew-guide-method">ESPRESSO</span>
+            <h3>Double shot</h3>
+            <p><strong>15–18 g</strong> coffee</p>
+            <p className="brew-guide-result">30–40 g espresso yield</p>
+          </article>
+          <article className="brew-guide-card">
+            <span className="brew-guide-method">FILTER / POUR-OVER</span>
+            <h3>One mug</h3>
+            <p><strong>15 g</strong> coffee with <strong>250 ml</strong> water</p>
+          </article>
+        </div>
+      </section>
+
       <section className="story-banner">
         <div className="story-card">
           <div className="story-text">

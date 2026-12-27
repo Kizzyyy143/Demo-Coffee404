@@ -13,7 +13,7 @@ const SUGAR_DESCRIPTIONS = {
 
 const getSugarCubes = (percent) => {
   const amount = Number.parseInt(percent, 10);
-  return Math.max(0, Math.min(5, Math.round(amount / 25)));
+  return Math.max(0, Math.min(5, Math.round(amount / 30)));
 };
 
 const PercentSugar = ({ value = '100%', onChange = () => {}, compact = false, showDetails = true }) => {
@@ -23,14 +23,15 @@ const PercentSugar = ({ value = '100%', onChange = () => {}, compact = false, sh
 
   if (!currentLevel) return null;
   const cubes = getSugarCubes(currentLevel.percent);
-  const description = SUGAR_DESCRIPTIONS[currentLevel.percent];
+  const description = SUGAR_DESCRIPTIONS[currentLevel.percent]
+    || `${currentLevel.percent} sweetness, made fresh to order.`;
 
   return (
     <section className={`khmer-sugar-component ${compact ? 'compact' : ''}`} aria-label="Choose sugar level">
       <div className="sugar-header-row">
         <div className="sugar-title-box">
           <div className="sugar-title-khmer">Sugar level <span className="sugar-title-en">Choose your sweetness</span></div>
-          <span className="sugar-badge-active">{currentLevel.labelEn} · {currentLevel.percent}</span>
+          <span className="sugar-badge-active" aria-live="polite">{currentLevel.labelEn} · {currentLevel.percent}</span>
         </div>
 
         <div className="sugar-cubes-indicator" aria-label={`${cubes} out of 5 sweetness indicators`}>
@@ -41,28 +42,20 @@ const PercentSugar = ({ value = '100%', onChange = () => {}, compact = false, sh
         </div>
       </div>
 
-      <div className="sugar-meter-track" role="progressbar" aria-label="Sugar level" aria-valuemin={0} aria-valuemax={120} aria-valuenow={currentLevel.value}>
-        <div className="sugar-meter-fill" style={{ width: `${Math.min(100, (currentLevel.value / 120) * 100)}%` }} />
-      </div>
-
-      <div className="sugar-chips-grid" role="group" aria-label="Sugar percentage">
-        {SUGAR_LEVELS.map((level) => {
-          const selected = level.percent === currentLevel.percent;
-          return (
-            <button
-              type="button"
-              key={level.percent}
-              onClick={() => onChange(level.percent)}
-              className={`sugar-chip-btn ${selected ? 'active' : ''}`}
-              aria-pressed={selected}
-              aria-label={`${level.percent} sugar, ${level.labelEn}`}
-            >
-              <span className="chip-percent-number">{level.percent}</span>
-              <span className="chip-label-en">{level.labelEn}</span>
-              {selected && <span className="chip-check-dot" aria-hidden="true" />}
-            </button>
-          );
-        })}
+      <div className="sugar-range-wrap">
+        <input
+          className="sugar-range-input"
+          type="range"
+          min="0"
+          max="150"
+          step="5"
+          value={currentLevel.value}
+          onChange={(event) => onChange(`${event.target.value}%`)}
+          aria-label={`Sugar level: ${currentLevel.percent}`}
+        />
+        <div className="sugar-range-labels" aria-hidden="true">
+          <span>0%</span><span>50%</span><span>100%</span><span>150%</span>
+        </div>
       </div>
 
       {showDetails && description && (

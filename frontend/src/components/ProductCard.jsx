@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Plus, Eye, Coffee } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { formatUSD, formatKHR } from '../services/khmerUtils';
 
 const ProductCard = ({ product, onSelect }) => {
   const { addToCart } = useCart();
+  const [useImageFallback, setUseImageFallback] = useState(false);
 
   const handleQuickAdd = (e) => {
     e.stopPropagation();
@@ -15,14 +16,18 @@ const ProductCard = ({ product, onSelect }) => {
     <div className="product-card" onClick={() => onSelect && onSelect(product)}>
       <div className="product-card-image-wrap">
         <span className="card-top-tag">កាហ្វេប្រចាំហាង</span>
-        {product.image_url ? (
+        {product.image_url && !useImageFallback ? (
           <img
             src={product.image_url}
             alt={product.name}
             className="product-card-img"
+            onLoad={(e) => {
+              const image = e.currentTarget;
+              if (image.naturalWidth / image.naturalHeight > 1.4) setUseImageFallback(true);
+            }}
             onError={(e) => {
               e.target.onerror = null;
-              e.target.src = '/images/coffee-1.png';
+              setUseImageFallback(true);
             }}
           />
         ) : (

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { CheckCircle2, CreditCard, Banknote, QrCode, ArrowLeft, Coffee, X, ArrowRight, AlertCircle } from 'lucide-react';
+import { CheckCircle2, CreditCard, Banknote, QrCode, ArrowLeft, Coffee, X, ArrowRight, AlertCircle, Printer, Clock3 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { ordersAPI, paymentsAPI } from '../services/api';
@@ -85,16 +85,43 @@ const Checkout = () => {
   };
 
   if (completedOrder) {
+    const createdAt = completedOrder.created_at;
+    const orderDate = createdAt
+      ? new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(createdAt) ? createdAt : `${createdAt}Z`)
+      : new Date();
+    const orderTime = orderDate.toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Asia/Phnom_Penh',
+    });
     return (
       <main className="checkout-success-page">
-        <section className="success-card">
+        <section className="success-card receipt-card">
           <CheckCircle2 size={56} className="success-icon" aria-hidden="true" />
           <p className="checkout-eyebrow">COFFEE-404</p>
           <h1>Order received</h1>
           <p className="success-sub">Thanks, {formData.name}. We’re preparing your order and will contact you if needed.</p>
-          <div className="success-order-info"><span>Order number</span><strong>{completedOrder.order_number || `#${completedOrder.id}`}</strong></div>
+          <p className="receipt-section-label">Order details</p>
+          <div className="receipt-meta">
+            <div className="success-order-info"><span>Order number</span><strong className="receipt-order-number">{completedOrder.order_number || `#${completedOrder.id}`}</strong></div>
+            <div className="success-order-info"><span><Clock3 size={15} aria-hidden="true" /> Order time</span><strong>{orderTime}</strong></div>
+            <div className="success-order-info receipt-wait"><span>Estimated wait</span><strong>About 15–20 minutes</strong></div>
+            <div className="success-order-info"><span>Payment method</span><strong>{formData.paymentMethod === 'Cash' ? 'Cash on delivery' : formData.paymentMethod}</strong></div>
+          </div>
+          {completedOrder.items?.length > 0 && (
+            <div className="receipt-items" aria-label="Order items">
+              <h2>Items</h2>
+              {completedOrder.items.map((item) => (
+                <div className="receipt-item" key={item.id || `${item.product_name}-${item.quantity}`}>
+                  <span>{item.quantity} × {item.product_name}</span>
+                  <strong>{formatUSD(item.subtotal)}</strong>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="success-total"><span>Order total</span><strong>{formatUSD(completedOrder.total_amount)} <small>{formatKHR(completedOrder.total_amount)}</small></strong></div>
           <div className="success-actions">
+            <button type="button" className="btn-secondary receipt-print-button" onClick={() => window.print()}><Printer size={17} /> Print receipt</button>
             <Link to="/menu" className="btn-primary">Order more</Link>
             <Link to="/" className="btn-secondary">Back home</Link>
           </div>

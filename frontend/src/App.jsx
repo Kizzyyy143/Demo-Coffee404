@@ -44,14 +44,17 @@ const CustomerLayout = () => (
 
 // Admin Layout with Sidebar
 const AdminLayout = () => {
-  const { isAuthenticated, isAdmin } = useAuth();
+  const { isAuthenticated, isAdmin, isCashier } = useAuth();
   const location = useLocation();
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
-  if (!isAdmin) {
+  if (!isAdmin && !isCashier) {
     return <Navigate to="/" replace />;
+  }
+  if (isCashier && !isAdmin && location.pathname !== '/admin/payments') {
+    return <Navigate to="/admin/payments" replace />;
   }
 
   return (

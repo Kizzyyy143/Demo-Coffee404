@@ -181,6 +181,10 @@ class PaymentBase(BaseModel):
 class PaymentCreate(PaymentBase):
     pass
 
+class PaymentCollect(BaseModel):
+    order_id: int
+    payment_method: str = "Cash"
+
 class PaymentResponse(PaymentBase):
     id: int
     created_at: datetime

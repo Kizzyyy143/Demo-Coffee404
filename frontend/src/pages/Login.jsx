@@ -19,9 +19,10 @@ const Login = () => {
     const result = await login(username.trim(), password);
     if (result.success) {
       const requestedPath = location.state?.from?.pathname;
+      const isStaff = ['admin', 'cashier', 'employee'].includes(result.user.role);
       const destination = result.user.role === 'admin'
         ? requestedPath?.startsWith('/admin') ? requestedPath : '/admin'
-        : '/menu';
+        : isStaff ? '/admin/payments' : '/menu';
       navigate(destination, { replace: true });
     } else {
       setError(typeof result.error === 'string' ? result.error : 'We could not sign you in. Check your details and try again.');

@@ -10,6 +10,7 @@ const ProductModal = ({ product, onClose }) => {
   const [size, setSize] = useState('Medium');
   const [sugar, setSugar] = useState('100%');
   const [tempType, setTempType] = useState('iced');
+  const [useImageFallback, setUseImageFallback] = useState(false);
 
   if (!product) return null;
 
@@ -48,14 +49,18 @@ const ProductModal = ({ product, onClose }) => {
 
         <div className="modal-grid">
           <div className="modal-image-col">
-            {product.image_url ? (
+            {product.image_url && !useImageFallback ? (
               <img
                 src={product.image_url}
                 alt={product.name}
                 className="modal-img"
+                onLoad={(e) => {
+                  const image = e.currentTarget;
+                  if (image.naturalWidth / image.naturalHeight > 1.4) setUseImageFallback(true);
+                }}
                 onError={(e) => {
                   e.target.onerror = null;
-                  e.target.src = '/images/coffee-1.png';
+                  setUseImageFallback(true);
                 }}
               />
             ) : (

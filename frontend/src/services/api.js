@@ -194,6 +194,10 @@ export const paymentsAPI = {
     const res = await api.post('/payments/', data);
     return res.data;
   },
+  collect: async (data) => {
+    const res = await api.post('/payments/collect', data);
+    return res.data;
+  },
   delete: async (id) => {
     const res = await api.delete(`/payments/${id}`);
     return res.data;

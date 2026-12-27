@@ -60,6 +60,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   const isAdmin = user?.role === 'admin';
+  const isCashier = user?.role === 'cashier' || user?.role === 'employee';
 
   return (
     <AuthContext.Provider
@@ -69,6 +70,7 @@ export const AuthProvider = ({ children }) => {
         loading,
         isAuthenticated: !!token,
         isAdmin,
+        isCashier,
         login,
         register,
         logout,

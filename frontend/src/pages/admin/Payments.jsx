@@ -1,36 +1,41 @@
-import React, { useState, useEffect } from 'react';
-import { CreditCard, DollarSign, CheckCircle2, Clock, Search, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, DollarSign, Search } from 'lucide-react';
 import Header from '../../components/Header';
 import { paymentsAPI } from '../../services/api';
+import { formatUSD } from '../../services/khmerUtils';
+
+const PAYMENT_METHODS = ['Cash', 'KHQR', 'Credit Card', 'Mobile Banking', 'Bank Transfer'];
 
 const Payments = () => {
   const [payments, setPayments] = useState([]);
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState('All');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  const fetchPayments = async () => {
+  const fetchData = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      const data = await paymentsAPI.getAll();
-      setPayments(data);
+      const paymentData = await paymentsAPI.getAll();
+      setPayments(Array.isArray(paymentData) ? paymentData : []);
     } catch (err) {
-      console.error('Failed to load payments', err);
+      setError(err.response?.data?.detail || 'Could not load payment data. Please try again.');
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchPayments();
   }, []);
 
-  const totalVolume = payments.reduce((sum, p) => sum + (p.status === 'Completed' ? p.amount : 0), 0);
+  useEffect(() => { fetchData(); }, [fetchData]);
 
-  const filtered = payments.filter((p) => {
-    const matchesMethod = methodFilter === 'All' || p.payment_method === methodFilter;
-    const matchesSearch =
-      (p.transaction_id && p.transaction_id.toLowerCase().includes(search.toLowerCase())) ||
-      String(p.order_id).includes(search);
+  const totalVolume = payments.reduce((sum, payment) => sum + (payment.status === 'Completed' ? Number(payment.amount) : 0), 0);
+  const settledCount = payments.filter((payment) => payment.status === 'Completed').length;
+  const filtered = payments.filter((payment) => {
+    const matchesMethod = methodFilter === 'All' || payment.payment_method === methodFilter;
+    const normalizedSearch = search.trim().toLowerCase();
+    const matchesSearch = !normalizedSearch
+      || (payment.transaction_id || '').toLowerCase().includes(normalizedSearch)
+      || String(payment.order_id).includes(normalizedSearch);
     return matchesMethod && matchesSearch;
   });
 
@@ -39,40 +44,41 @@ const Payments = () => {
       <Header title="Payment Transactions" />
 
       <div className="admin-body">
-        {/* Total stats */}
         <div className="payment-summary-banner">
           <div className="volume-metric">
-            <DollarSign size={28} className="text-emerald-600" />
+            <DollarSign size={28} />
             <div>
               <span className="text-muted text-sm block">Total Settled Volume</span>
-              <h2 className="text-2xl font-bold">${totalVolume.toFixed(2)}</h2>
+              <h2 className="text-2xl font-bold">{formatUSD(totalVolume)}</h2>
             </div>
           </div>
           <div className="volume-count">
             <span className="text-muted text-sm block">Processed Transactions</span>
-            <h2 className="text-2xl font-bold">{payments.length}</h2>
+            <h2 className="text-2xl font-bold">{settledCount}</h2>
           </div>
         </div>
 
-        <div className="admin-toolbar">
+        {error && <p className="payment-feedback error" role="alert">{error}</p>}
+
+        <div className="admin-toolbar payments-toolbar">
           <div className="admin-search-wrap">
             <Search size={18} />
             <input
               type="text"
               placeholder="Search by transaction ID or Order #..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-
           <div className="filter-pill-group">
-            {['All', 'Credit Card', 'Mobile Banking', 'Cash'].map((m) => (
+            {['All', ...PAYMENT_METHODS].map((method) => (
               <button
-                key={m}
-                className={`filter-pill ${methodFilter === m ? 'active' : ''}`}
-                onClick={() => setMethodFilter(m)}
+                key={method}
+                type="button"
+                className={`filter-pill ${methodFilter === method ? 'active' : ''}`}
+                onClick={() => setMethodFilter(method)}
               >
-                {m}
+                {method}
               </button>
             ))}
           </div>
@@ -82,12 +88,8 @@ const Payments = () => {
           <table className="custom-table">
             <thead>
               <tr>
-                <th>Transaction ID</th>
-                <th>Order ID</th>
-                <th>Method</th>
-                <th>Amount</th>
-                <th>Status</th>
-                <th>Timestamp</th>
+                <th>Transaction ID</th><th>Order ID</th><th>Method</th>
+                <th>Amount</th><th>Status</th><th>Timestamp</th>
               </tr>
             </thead>
             <tbody>
@@ -95,20 +97,13 @@ const Payments = () => {
                 <tr key={item.id}>
                   <td className="font-mono text-sm font-semibold">{item.transaction_id || `TXN-${item.id}`}</td>
                   <td>Order #{item.order_id}</td>
-                  <td>
-                    <span className="method-pill">{item.payment_method}</span>
-                  </td>
-                  <td className="font-semibold">${Number(item.amount).toFixed(2)}</td>
-                  <td>
-                    <span className="status-badge status-completed">
-                      <CheckCircle2 size={13} /> {item.status}
-                    </span>
-                  </td>
-                  <td className="text-muted text-sm">
-                    {new Date(item.created_at).toLocaleString()}
-                  </td>
+                  <td><span className="method-pill">{item.payment_method}</span></td>
+                  <td className="font-semibold">{formatUSD(item.amount)}</td>
+                  <td><span className={`status-badge ${item.status === 'Completed' ? 'status-completed' : ''}`}><CheckCircle2 size={13} /> {item.status}</span></td>
+                  <td className="text-muted text-sm">{new Date(item.created_at).toLocaleString()}</td>
                 </tr>
               ))}
+              {!loading && filtered.length === 0 && <tr><td colSpan="6" className="text-muted">No matching payment transactions.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -118,4 +113,3 @@ const Payments = () => {
 };
 
 export default Payments;
-

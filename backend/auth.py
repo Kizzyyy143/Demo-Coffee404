@@ -31,11 +31,17 @@ if JWT_ALGORITHM not in {"HS256", "HS384", "HS512"}:
     raise RuntimeError("JWT_ALGORITHM must be HS256, HS384, or HS512")
 
 try:
-    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
+    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
 except ValueError as error:
     raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be a positive integer") from error
 if ACCESS_TOKEN_EXPIRE_MINUTES < 1 or ACCESS_TOKEN_EXPIRE_MINUTES > 60 * 24 * 30:
     raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be between 1 and 43200")
+try:
+    REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "14"))
+except ValueError as error:
+    raise RuntimeError("REFRESH_TOKEN_EXPIRE_DAYS must be a positive integer") from error
+if REFRESH_TOKEN_EXPIRE_DAYS < 1 or REFRESH_TOKEN_EXPIRE_DAYS > 90:
+    raise RuntimeError("REFRESH_TOKEN_EXPIRE_DAYS must be between 1 and 90")
 
 # Compatibility aliases for existing imports; values still come from secure configuration.
 SECRET_KEY = JWT_SECRET_KEY
@@ -63,6 +69,7 @@ def validate_strong_password(password: str) -> None:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
+    to_encode.setdefault("jti", secrets.token_urlsafe(16))
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     else:
@@ -71,6 +78,16 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     return encoded_jwt
 
+
+def revoke_user_sessions(db: Session, user_id: int, except_session_id: Optional[str] = None) -> int:
+    query = db.query(models.AuthSession).filter(
+        models.AuthSession.user_id == user_id,
+        models.AuthSession.revoked_at.is_(None),
+    )
+    if except_session_id:
+        query = query.filter(models.AuthSession.id != except_session_id)
+    return query.update({models.AuthSession.revoked_at: datetime.now(timezone.utc).replace(tzinfo=None)}, synchronize_session=False)
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db), request: Request = None) -> models.User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -78,15 +95,24 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub"]})
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub", "sid", "typ"]})
         username: str = payload.get("sub")
-        if username is None:
+        session_id = payload.get("sid")
+        if username is None or payload.get("typ") != "access" or not isinstance(session_id, str):
             raise credentials_exception
     except (jwt.PyJWTError, Exception):
         raise credentials_exception
         
     user = db.query(models.User).filter(models.User.username == username).first()
     if user is None:
+        raise credentials_exception
+    auth_session = db.query(models.AuthSession).filter(
+        models.AuthSession.id == session_id,
+        models.AuthSession.user_id == user.id,
+        models.AuthSession.revoked_at.is_(None),
+        models.AuthSession.expires_at > datetime.now(timezone.utc).replace(tzinfo=None),
+    ).first()
+    if auth_session is None:
         raise credentials_exception
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is inactive")

@@ -2,13 +2,6 @@
 
 export const KHR_RATE = 4100; // 1 USD = 4,100 KHR
 
-// Convert Arabic digits to Khmer digits (123 -> ១២៣)
-export const toKhmerDigits = (num) => {
-  if (num === null || num === undefined) return '';
-  const khmerDigits = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
-  return String(num).replace(/[0-9]/g, (w) => khmerDigits[+w]);
-};
-
 // Format USD: $3.50
 export const formatUSD = (usdAmount) => {
   const num = Number(usdAmount) || 0;
@@ -16,14 +9,13 @@ export const formatUSD = (usdAmount) => {
   return `$${(cents / 100).toFixed(2)}`;
 };
 
-// Format Khmer Riel: ១៤,៣៥០ ៛
-export const formatKHR = (usdAmount, useKhmerDigits = true) => {
+// Format Khmer Riel with international digits.
+export const formatKHR = (usdAmount) => {
   const khr = Math.round((Number(usdAmount) || 0) * KHR_RATE);
-  const formatted = khr.toLocaleString('en-US');
-  return useKhmerDigits ? `${toKhmerDigits(formatted)} ៛` : `${formatted} ៛`;
+  return `${khr.toLocaleString('en-US', { useGrouping: true, maximumFractionDigits: 0 })} ៛`;
 };
 
-// Dual format: $3.50 • ១៤,៣៥០ ៛
+// Dual format uses international digits for both currencies.
 export const formatDualPrice = (usdAmount) => {
   return `${formatUSD(usdAmount)} • ${formatKHR(usdAmount)}`;
 };

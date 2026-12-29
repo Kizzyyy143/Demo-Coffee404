@@ -65,6 +65,16 @@ def migrate_existing_schema(engine: Engine) -> None:
                 connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN discount_amount FLOAT NOT NULL DEFAULT 0")
             if "financial_revision" not in order_columns:
                 connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN financial_revision INTEGER NOT NULL DEFAULT 0")
+            if "subtotal_amount" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN subtotal_amount FLOAT NOT NULL DEFAULT 0")
+            if "tax_amount" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN tax_amount FLOAT NOT NULL DEFAULT 0")
+            if "service_charge_amount" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN service_charge_amount FLOAT NOT NULL DEFAULT 0")
+            if "delivery_fee" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN delivery_fee FLOAT NOT NULL DEFAULT 0")
+            if "sales_channel" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN sales_channel VARCHAR(20) NOT NULL DEFAULT 'storefront'")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders (user_id)")
 
     inspector = inspect(engine)
@@ -131,6 +141,12 @@ def migrate_existing_schema(engine: Engine) -> None:
     if engine.dialect.name == "sqlite":
         inspector = inspect(engine)
         with engine.begin() as connection:
+            if inspector.has_table("inventory_movements"):
+                connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_movements_immutable_update BEFORE UPDATE ON inventory_movements BEGIN SELECT RAISE(ABORT, 'inventory movements are immutable'); END")
+                connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS inventory_movements_immutable_delete BEFORE DELETE ON inventory_movements BEGIN SELECT RAISE(ABORT, 'inventory movements are immutable'); END")
+            if inspector.has_table("external_expenses"):
+                connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS external_expenses_immutable_update BEFORE UPDATE ON external_expenses BEGIN SELECT RAISE(ABORT, 'expense records are immutable'); END")
+                connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS external_expenses_immutable_delete BEFORE DELETE ON external_expenses BEGIN SELECT RAISE(ABORT, 'expense records are immutable'); END")
             if inspector.has_table("payments"):
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS payments_immutable_update BEFORE UPDATE ON payments BEGIN SELECT RAISE(ABORT, 'payment records are immutable'); END")
                 connection.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS payments_immutable_delete BEFORE DELETE ON payments BEGIN SELECT RAISE(ABORT, 'payment records are immutable'); END")

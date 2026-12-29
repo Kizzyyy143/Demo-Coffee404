@@ -12,7 +12,7 @@ import models
 import schemas
 from auth import get_current_manager, get_password_hash, require_permission
 from migrations import migrate_existing_schema
-from routers import orders, payments, products, reports
+from routers import expenses, inventory, orders, payments, products, reports
 
 
 class StaffSalesPermissionTests(unittest.TestCase):
@@ -112,6 +112,13 @@ class StaffSalesPermissionTests(unittest.TestCase):
         self.assertEqual(cancelled.status, "Cancelled")
         self.assertEqual(self.db.query(models.AuditLog).filter_by(action="order.cancelled", actor_user_id=self.staff.id).count(), 1)
 
+    def test_staff_without_manage_orders_cannot_create_orders_directly(self):
+        self.db.query(models.UserPermission).filter(models.UserPermission.user_id == self.staff.id).delete()
+        self.db.commit()
+        with self.assertRaises(HTTPException) as denied:
+            orders.create_order(self.order_request(), self.db, self.staff)
+        self.assertEqual(denied.exception.status_code, 403)
+
     def test_payment_collection_appends_a_completed_transaction_and_audit(self):
         order = self.unpaid_order()
         pending = self.db.query(models.Payment).filter_by(order_id=order.id, status="Pending").one()
@@ -128,6 +135,96 @@ class StaffSalesPermissionTests(unittest.TestCase):
         self.assertEqual(audit.order_id, order.id)
         self.assertEqual(audit.transaction_id, completed.transaction_id)
         self.assertEqual(audit.amount, order.total_amount)
+
+    def test_pos_quote_applies_server_priced_variations_addons_tax_and_service(self):
+        request = schemas.OrderQuoteRequest(items=[schemas.OrderItemCreate(
+            product_id=self.product.id, quantity=1, size="Large", sugar="50%", beverage_type="iced", extras=["extra espresso"],
+        )])
+        with patch.dict(os.environ, {"POS_TAX_RATE_PERCENT": "10", "POS_SERVICE_CHARGE_RATE_PERCENT": "5"}):
+            quote = orders.quote_pos_order(request, self.db, self.staff)
+        self.assertEqual(quote.subtotal_amount, 5.5)
+        self.assertEqual(quote.tax_amount, 0.55)
+        self.assertEqual(quote.service_charge_amount, 0.28)
+        self.assertEqual(quote.total_amount, 6.33)
+
+    def test_pos_order_requires_authorized_cashier_and_persists_charge_breakdown(self):
+        request = self.order_request()
+        request.sales_channel = "pos"
+        with patch.dict(os.environ, {"POS_TAX_RATE_PERCENT": "10", "POS_SERVICE_CHARGE_RATE_PERCENT": "5"}):
+            order = orders.create_order(request, self.db, self.staff)
+        self.assertEqual(order.sales_channel, "pos")
+        self.assertEqual(order.subtotal_amount, 4.0)
+        self.assertEqual(order.tax_amount, 0.4)
+        self.assertEqual(order.service_charge_amount, 0.2)
+        self.assertEqual(order.total_amount, 4.6)
+        self.assertEqual(order.payment_status, "Unpaid")
+
+    def test_inventory_movements_are_audited_and_idempotent(self):
+        item = models.Inventory(item_name="Beans", category="Beans", quantity=10, unit="kg", min_threshold=2, cost_per_unit=12)
+        self.db.add(item)
+        self.db.commit()
+        request = schemas.InventoryMovementCreate(movement_type="STOCK_IN", quantity=2, reason="Delivery received", idempotency_key="beans-delivery-001")
+        first = inventory.create_inventory_movement(item.id, request, self.db, self.super_admin)
+        second = inventory.create_inventory_movement(item.id, request, self.db, self.super_admin)
+        self.db.refresh(item)
+        self.assertEqual(item.quantity, 12)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(self.db.query(models.InventoryMovement).filter_by(inventory_id=item.id).count(), 1)
+        self.assertEqual(self.db.query(models.AuditLog).filter_by(action="inventory.stock_in").count(), 1)
+
+    def test_paid_order_consumes_recipe_once_and_refund_restores_stock(self):
+        stock = models.Inventory(item_name="Beans", category="Beans", quantity=1, unit="kg", min_threshold=.1, cost_per_unit=20)
+        self.db.add(stock)
+        self.db.flush()
+        self.db.add(models.RecipeIngredient(product_id=self.product.id, inventory_id=stock.id, quantity_required=.02))
+        self.db.commit()
+        order = self.unpaid_order()
+        payment = payments.collect_order_payment(schemas.PaymentCollect(order_id=order.id, payment_method="Cash"), self.db, self.staff)
+        self.db.refresh(stock)
+        self.assertAlmostEqual(stock.quantity, .98)
+        with self.assertRaises(HTTPException):
+            payments.collect_order_payment(schemas.PaymentCollect(order_id=order.id, payment_method="Cash"), self.db, self.staff)
+        self.db.refresh(stock)
+        self.assertAlmostEqual(stock.quantity, .98)
+        before_refund = reports.get_financials("all", self.db, self.super_admin)
+        self.assertAlmostEqual(before_refund["cost_of_goods_sold"], .4)
+        restored = payments.refund_payment(payment.id, schemas.PaymentRefund(reason="Customer returned order"), self.db, self.admin)
+        self.db.refresh(stock)
+        self.assertEqual(restored.entry_type, "REFUND")
+        self.assertAlmostEqual(stock.quantity, 1.0)
+        self.assertEqual(self.db.query(models.InventoryMovement).filter_by(order_id=order.id, movement_type="SALE_CONSUMPTION").count(), 1)
+        self.assertEqual(self.db.query(models.InventoryMovement).filter_by(order_id=order.id, movement_type="REFUND_RETURN").count(), 1)
+        after_refund = reports.get_financials("all", self.db, self.super_admin)
+        self.assertEqual(after_refund["cost_of_goods_sold"], 0)
+
+    def test_excel_export_is_a_valid_xlsx_download(self):
+        response = reports.export_business_report("all", None, None, self.db, self.super_admin)
+        self.assertEqual(response.media_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.assertTrue(response.body.startswith(b"PK"))
+
+    def test_operating_expense_is_audited_and_included_in_profit(self):
+        request = schemas.ExternalExpenseCreate(name="Ice delivery", category="Transport", amount=12.5, payment_method="Cash")
+        expense = expenses.create_expense(request, self.db, self.admin)
+        finance = reports.get_financials("all", self.db, self.super_admin)
+        self.assertEqual(expense.amount, 12.5)
+        self.assertEqual(finance["operating_expenses"], 12.5)
+        self.assertEqual(finance["total_expenses"], 12.5)
+        self.assertEqual(self.db.query(models.AuditLog).filter_by(action="expense.recorded").count(), 1)
+
+    def test_insufficient_recipe_stock_rolls_back_payment_and_order_state(self):
+        stock = models.Inventory(item_name="Milk", category="Dairy", quantity=.01, unit="liter", min_threshold=.1, cost_per_unit=3)
+        self.db.add(stock)
+        self.db.flush()
+        self.db.add(models.RecipeIngredient(product_id=self.product.id, inventory_id=stock.id, quantity_required=.05))
+        self.db.commit()
+        order = self.unpaid_order()
+        with self.assertRaises(HTTPException) as shortage:
+            payments.collect_order_payment(schemas.PaymentCollect(order_id=order.id, payment_method="Cash"), self.db, self.staff)
+        self.assertEqual(shortage.exception.status_code, 409)
+        self.db.refresh(order)
+        self.db.refresh(stock)
+        self.assertEqual(order.payment_status, "Unpaid")
+        self.assertEqual(stock.quantity, .01)
 
     def test_staff_cannot_delete_or_edit_paid_orders_or_completed_transactions(self):
         order = self.unpaid_order()

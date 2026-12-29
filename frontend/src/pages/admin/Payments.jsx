@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, DollarSign, Search } from 'lucide-react';
+import { ArrowDownLeft, CheckCircle2, DollarSign, RotateCcw, Search, Wallet } from 'lucide-react';
 import Header from '../../components/Header';
 import { paymentsAPI } from '../../services/api';
 import { formatUSD } from '../../services/khmerUtils';
@@ -72,10 +72,15 @@ const Payments = () => {
       <Header title="Payment Transactions" />
 
       <div className="admin-body">
-        <div className="reports-grid">
-          {[['Gross sales', grossSales], ['Total refunds', totalRefunds], ['Total reversals', totalReversals], ['Net sales', netSales]].map(([label, amount]) => <div className="report-card" key={label}>
-            <div className="card-header-row"><h3>{label}</h3>{label === 'Gross sales' && <DollarSign size={22} />}</div>
-            <strong className="big-amount">{formatUSD(amount)}</strong>
+        <div className="payment-summary-grid">
+          {[
+            { label: 'Gross sales', amount: grossSales, Icon: DollarSign },
+            { label: 'Total refunds', amount: totalRefunds, Icon: ArrowDownLeft },
+            { label: 'Total reversals', amount: totalReversals, Icon: RotateCcw },
+            { label: 'Net sales', amount: netSales, Icon: Wallet },
+          ].map(({ label, amount, Icon }) => <div className="payment-summary-card" key={label}>
+            <div className="payment-summary-card-heading"><h3>{label}</h3><span className="payment-summary-icon"><Icon size={19} aria-hidden="true" /></span></div>
+            <strong className="payment-summary-amount">{formatUSD(amount)}</strong>
           </div>)}
         </div>
 
@@ -97,6 +102,7 @@ const Payments = () => {
                 key={method}
                 type="button"
                 className={`filter-pill ${methodFilter === method ? 'active' : ''}`}
+                aria-pressed={methodFilter === method}
                 onClick={() => setMethodFilter(method)}
               >
                 {method}
@@ -124,7 +130,7 @@ const Payments = () => {
                   <td className="font-semibold">{formatUSD(item.amount)}</td>
                   <td><span className={`status-badge ${item.status === 'Completed' ? 'status-completed' : ''}`}><CheckCircle2 size={13} /> {item.status}</span></td>
                   <td>{item.actor_role || 'Guest'}{item.actor_user_id ? ` #${item.actor_user_id}` : ''}</td><td>{item.reason || '—'}</td>
-                  <td className="text-muted text-sm">{new Date(item.created_at).toLocaleString()}</td>
+                  <td className="text-muted text-sm">{new Date(item.created_at).toLocaleString('en-US')}</td>
                   {canRefund && <td>{item.entry_type === 'PAYMENT' && item.status === 'Completed' && <div className="table-actions">
                     <button className="btn-secondary" type="button" onClick={() => { setRefundTarget(item); setCorrectionType('REFUND'); setRefundReason(''); }}>Refund</button>
                     <button className="btn-secondary" type="button" onClick={() => { setRefundTarget(item); setCorrectionType('REVERSAL'); setRefundReason(''); }}>Reverse</button>

@@ -25,6 +25,7 @@ from routers import (
     payments,
     reports,
     admin,
+    expenses,
 )
 
 migrate_existing_schema(engine)
@@ -117,6 +118,7 @@ app.include_router(inventory.router, prefix="/api")
 app.include_router(payments.router, prefix="/api")
 app.include_router(reports.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(expenses.router, prefix="/api")
 
 @app.on_event("startup")
 def seed_initial_data():

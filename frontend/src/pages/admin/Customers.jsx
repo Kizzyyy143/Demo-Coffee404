@@ -127,7 +127,7 @@ const Customers = () => {
                     <span className="badge-order-count">{customer.total_orders || 0} orders</span>
                   </td>
                   <td className="text-muted">
-                    {new Date(customer.created_at).toLocaleDateString()}
+                    {new Date(customer.created_at).toLocaleDateString('en-US')}
                   </td>
                   <td>
                     <div className="table-actions">

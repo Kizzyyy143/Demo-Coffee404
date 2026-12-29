@@ -6,7 +6,7 @@ The app uses React and Vite for the frontend, FastAPI for the backend, and SQLit
 
 ## Security configuration
 
-Copy `backend/.env.example` to `backend/.env` and set a unique `JWT_SECRET_KEY` with at least 32 bytes. The backend loads this file with `python-dotenv`; the JWT secret must stay on the backend and must never be placed in a `VITE_*` variable. Set `JWT_ALGORITHM=HS256` and `ACCESS_TOKEN_EXPIRE_MINUTES=1440` or choose a shorter lifetime for production. Production startup fails if `JWT_SECRET_KEY` is not configured. Local development can use an ephemeral random key when no `.env` exists, but sessions will stop working after restart.
+Copy `backend/.env.example` to `backend/.env` and set a unique `JWT_SECRET_KEY` with at least 32 bytes. The backend loads this file with `python-dotenv`; the JWT secret must stay on the backend and must never be placed in a `VITE_*` variable. Use `JWT_ALGORITHM=HS256`, `ACCESS_TOKEN_EXPIRE_MINUTES=15`, and `REFRESH_TOKEN_EXPIRE_DAYS=14`. Access tokens expire quickly; refresh tokens rotate on use and are stored server-side only as hashes. Logout, password resets, and account deactivation revoke their sessions. Production startup fails if `JWT_SECRET_KEY` is not configured. Local development can use an ephemeral random key when no `.env` exists, but sessions will stop working after restart.
 
 For example, generate a high-entropy key without saving it in shell history with Python's `secrets` module, then put it in the ignored backend `.env`. In production, provide it through the platform's secret manager. Rotating the key invalidates existing JWT sessions. Never commit `.env` files.
 
@@ -184,3 +184,26 @@ their credentials. Development login pages show demo login details through a
 Vite development-only branch; a production build removes that UI and its
 credential strings. Production startup deactivates accounts marked as demo.
 For production, set `APP_ENV=production` and `ENABLE_DEMO_ACCOUNTS=false`.
+
+## Point of Sale
+
+Staff with the `manage_orders` permission and Admin/Super Admin users can open
+`/staff/pos` (or `/admin/pos`) to create counter sales. Product prices,
+variations, discounts, tax, service charge, and totals are recalculated by the
+FastAPI backend. Configure `POS_TAX_RATE_PERCENT` and
+`POS_SERVICE_CHARGE_RATE_PERCENT` in `backend/.env`; both default to `0`.
+Cash collection checks the tendered amount and shows change. QR/KHQR collection
+requires the cashier to confirm the payment was received; connect a payment
+provider before treating this as automated bank confirmation. Receipts can be
+printed or saved as PDF using the browser print dialog. Order/payment records
+remain in the existing audited, append-only payment flow.
+
+Inventory stock counts, receives, outflows, adjustments, recipes, paid-order
+ingredient consumption, and refund returns are recorded as append-only stock
+movements. Set each menu recipe at Admin/Staff → Inventory → Manage recipes;
+payment collection is blocked when configured ingredients are insufficient.
+The reports page supports day/week/month/year and custom date ranges, product
+and category comparisons, Excel export, and browser print/PDF. Admin users can
+record operating expenses there; estimated profit is net sales minus recipe
+COGS and recorded operating expenses. Recipe-based COGS is only complete for
+products with configured recipes.

@@ -24,6 +24,10 @@ from auth import (
     get_current_user,
     ACCESS_TOKEN_EXPIRE_MINUTES,
     validate_strong_password,
+    REFRESH_TOKEN_EXPIRE_DAYS,
+    JWT_ALGORITHM,
+    JWT_SECRET_KEY,
+    revoke_user_sessions,
 )
 from email_service import send_email_otp
 
@@ -31,6 +35,10 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 OTP_LIFETIME = timedelta(minutes=5)
 OTP_RESEND_COOLDOWN = timedelta(seconds=60)
 OTP_MAX_ATTEMPTS = 5
+LOGIN_FAILURE_LIMIT = 8
+LOGIN_WINDOW = timedelta(minutes=15)
+LOGIN_LOCKOUT = timedelta(minutes=15)
+_DUMMY_LOGIN_HASH = get_password_hash("NotARealCoffeeWebPassword123")
 
 
 def _utc_now():
@@ -130,13 +138,19 @@ def _clear_otp(user: models.User, purpose: str):
     setattr(user, attempts_attr, 0)
 
 
-def _issue_login_token(user: models.User):
+def _refresh_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _token_pair(user: models.User, session_id: str, refresh_token: str):
     access_token = create_access_token(
-        data={"sub": user.username, "role": user.role},
+        data={"sub": user.username, "role": user.role, "sid": session_id, "typ": "access"},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     return {
         "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         "token_type": "bearer",
         "user_id": user.id,
         "username": user.username,
@@ -150,6 +164,78 @@ def _issue_login_token(user: models.User):
         "permissions": sorted(user.permissions),
         "must_change_password": user.must_change_password,
     }
+
+
+def _issue_login_token(user: models.User, db: Session, request: Request | None = None):
+    now = _utc_now()
+    session_id = secrets.token_urlsafe(32)
+    refresh_expires = now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    refresh_token = jose_jwt.encode(
+        {"sub": user.username, "sid": session_id, "typ": "refresh", "jti": secrets.token_urlsafe(16), "exp": refresh_expires, "iat": now},
+        JWT_SECRET_KEY,
+        algorithm=JWT_ALGORITHM,
+    )
+    db.add(models.AuthSession(
+        id=session_id,
+        user_id=user.id,
+        refresh_token_hash=_refresh_hash(refresh_token),
+        expires_at=refresh_expires,
+        ip_address=request.client.host if request and request.client else None,
+        user_agent=(request.headers.get("user-agent", "")[:255] or None) if request else None,
+    ))
+    db.commit()
+    return _token_pair(user, session_id, refresh_token)
+
+
+def _decode_refresh_token(token: str):
+    try:
+        payload = jose_jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"require": ["exp", "iat", "sub", "sid", "typ", "jti"]})
+    except jose_jwt.PyJWTError as error:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired") from error
+    if payload.get("typ") != "refresh" or not isinstance(payload.get("sid"), str):
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired")
+    return payload
+
+
+def _login_throttle_key(identifier: str, request: Request | None) -> str:
+    remote_host = request.client.host if request and request.client else "unknown"
+    material = f"{remote_host}:{identifier.strip().casefold()}".encode("utf-8")
+    return hashlib.sha256(material).hexdigest()
+
+
+def _check_login_throttle(db: Session, key: str):
+    now = _utc_now()
+    record = db.query(models.LoginThrottle).filter(models.LoginThrottle.key == key).first()
+    if record and record.blocked_until and record.blocked_until > now:
+        retry = max(1, int((record.blocked_until - now).total_seconds()))
+        raise HTTPException(status_code=429, detail="Too many login attempts. Try again later.", headers={"Retry-After": str(retry)})
+    if record and now - record.window_started_at > LOGIN_WINDOW:
+        record.failures = 0
+        record.window_started_at = now
+        record.blocked_until = None
+        db.commit()
+
+
+def _record_login_failure(db: Session, key: str):
+    now = _utc_now()
+    record = db.query(models.LoginThrottle).filter(models.LoginThrottle.key == key).with_for_update().first()
+    if record is None:
+        record = models.LoginThrottle(key=key, failures=1, window_started_at=now)
+        db.add(record)
+    elif now - record.window_started_at > LOGIN_WINDOW:
+        record.failures = 1
+        record.window_started_at = now
+        record.blocked_until = None
+    else:
+        record.failures += 1
+    if record.failures >= LOGIN_FAILURE_LIMIT:
+        record.blocked_until = now + LOGIN_LOCKOUT
+    db.commit()
+
+
+def _clear_login_failures(db: Session, key: str):
+    db.query(models.LoginThrottle).filter(models.LoginThrottle.key == key).delete(synchronize_session=False)
+    db.commit()
 
 
 def _verified_social_claims(provider: str, identity_token: str):
@@ -266,7 +352,16 @@ def _login_from_claims(provider: str, claims: dict, email: str, subject: str, db
     if updates:
         db.commit()
         db.refresh(user)
-    return _issue_login_token(user)
+    db.add(models.AuditLog(
+        actor_user_id=user.id,
+        actor_role=user.role,
+        action=f"auth.{provider}_login",
+        target_type="user",
+        target_id=str(user.id),
+        details=json.dumps({"provider": provider, "role": user.role}),
+    ))
+    db.commit()
+    return _issue_login_token(user, db)
 
 
 def _exchange_google_code(code: str):
@@ -321,6 +416,7 @@ def _social_login(provider: str, request: schemas.SocialLoginRequest, db: Sessio
 
 @router.post("/register", response_model=schemas.AuthMessage, status_code=status.HTTP_202_ACCEPTED)
 def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
+    validate_strong_password(user_in.password)
     normalized_email = str(user_in.email).strip().lower()
     db_user = db.query(models.User).filter(
         (models.User.username == user_in.username) | (models.User.email == normalized_email)
@@ -348,6 +444,14 @@ def register_user(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
+    db.add(models.AuditLog(
+        actor_user_id=new_user.id,
+        actor_role="CUSTOMER",
+        action="auth.customer_registered",
+        target_type="user",
+        target_id=str(new_user.id),
+    ))
+    db.commit()
     _issue_email_otp(new_user, "verify", db)
     return {"message": "A verification code was sent to your email address."}
 
@@ -362,6 +466,13 @@ def verify_email(request: schemas.EmailOtpVerify, db: Session = Depends(get_db))
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The code is invalid or expired. Request a new code and try again.")
     user.email_verified = True
     _clear_otp(user, "verify")
+    db.add(models.AuditLog(
+        actor_user_id=user.id,
+        actor_role=user.role,
+        action="auth.email_verified",
+        target_type="user",
+        target_id=str(user.id),
+    ))
     db.commit()
     return {"message": "Email verified. You can now sign in."}
 
@@ -394,28 +505,38 @@ def confirm_password_reset(request: schemas.PasswordResetConfirm, db: Session = 
     user = db.query(models.User).filter(models.User.email == email, models.User.email_verified.is_(True)).first()
     if user is None or not _verify_email_otp(user, "reset", request.code, db):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The code is invalid or expired. Request a new code and try again.")
+    validate_strong_password(request.new_password)
     user.hashed_password = get_password_hash(request.new_password)
+    revoke_user_sessions(db, user.id)
     _clear_otp(user, "reset")
+    db.add(models.AuditLog(actor_user_id=user.id, actor_role=user.role, action="auth.password_reset", target_type="user", target_id=str(user.id)))
     db.commit()
     return {"message": "Password updated. You can now sign in."}
 
 def _authenticate_user(
     form_data: OAuth2PasswordRequestForm,
     db: Session,
+    request: Request | None = None,
     *,
     allowed_roles=None,
     role_error_detail: str = "You do not have access to this portal",
 ):
     identifier = (form_data.username or "").strip()
+    throttle_key = _login_throttle_key(identifier, request)
+    _check_login_throttle(db, throttle_key)
     user = db.query(models.User).filter(
         or_(models.User.username == identifier, models.User.email.ilike(identifier))
     ).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
+        if user is None:
+            verify_password(form_data.password, _DUMMY_LOGIN_HASH)
+        _record_login_failure(db, throttle_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _clear_login_failures(db, throttle_key)
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is inactive")
     if not user.email_verified:
@@ -426,16 +547,19 @@ def _authenticate_user(
 
 
 @router.post("/login", response_model=schemas.Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    user = _authenticate_user(form_data, db)
-    return _issue_login_token(user)
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db), request: Request = None):
+    user = _authenticate_user(form_data, db, request)
+    db.add(models.AuditLog(actor_user_id=user.id, actor_role=user.role, action="auth.login", target_type="user", target_id=str(user.id), details=json.dumps({"role": user.role})))
+    db.commit()
+    return _issue_login_token(user, db, request)
 
 
 @router.post("/admin/login", response_model=schemas.Token)
-def admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db), request: Request = None):
     user = _authenticate_user(
         form_data,
         db,
+        request,
         allowed_roles={"ADMIN", "SUPER_ADMIN"},
         role_error_detail="Administrator account required",
     )
@@ -448,14 +572,15 @@ def admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = 
         details=json.dumps({"role": user.role}),
     ))
     db.commit()
-    return _issue_login_token(user)
+    return _issue_login_token(user, db, request)
 
 
 @router.post("/superadmin/login", response_model=schemas.Token)
-def super_admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def super_admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db), request: Request = None):
     user = _authenticate_user(
         form_data,
         db,
+        request,
         allowed_roles={"SUPER_ADMIN"},
         role_error_detail="Super Admin account required",
     )
@@ -468,14 +593,15 @@ def super_admin_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Sess
         details=json.dumps({"role": user.role}),
     ))
     db.commit()
-    return _issue_login_token(user)
+    return _issue_login_token(user, db, request)
 
 
 @router.post("/staff/login", response_model=schemas.Token)
-def staff_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def staff_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db), request: Request = None):
     user = _authenticate_user(
         form_data,
         db,
+        request,
         allowed_roles={"STAFF"},
         role_error_detail="Staff account required",
     )
@@ -488,7 +614,69 @@ def staff_login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = 
         details=json.dumps({"role": user.role, "must_change_password": user.must_change_password}),
     ))
     db.commit()
-    return _issue_login_token(user)
+    return _issue_login_token(user, db, request)
+
+
+@router.post("/refresh", response_model=schemas.Token)
+def refresh_login_tokens(request: schemas.RefreshTokenRequest, db: Session = Depends(get_db)):
+    payload = _decode_refresh_token(request.refresh_token)
+    now = _utc_now()
+    old_hash = _refresh_hash(request.refresh_token)
+    session = db.query(models.AuthSession).filter(
+        models.AuthSession.id == payload["sid"],
+        models.AuthSession.refresh_token_hash == old_hash,
+        models.AuthSession.revoked_at.is_(None),
+        models.AuthSession.expires_at > now,
+    ).with_for_update().first()
+    user = db.query(models.User).filter(models.User.username == payload["sub"]).first()
+    if not session or not user or session.user_id != user.id or not user.is_active or not user.email_verified:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired")
+
+    next_expiry = now + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    next_refresh = jose_jwt.encode(
+        {"sub": user.username, "sid": session.id, "typ": "refresh", "jti": secrets.token_urlsafe(16), "exp": next_expiry, "iat": now},
+        JWT_SECRET_KEY,
+        algorithm=JWT_ALGORITHM,
+    )
+    rotated = db.query(models.AuthSession).filter(
+        models.AuthSession.id == session.id,
+        models.AuthSession.refresh_token_hash == old_hash,
+        models.AuthSession.revoked_at.is_(None),
+    ).update({
+        models.AuthSession.refresh_token_hash: _refresh_hash(next_refresh),
+        models.AuthSession.expires_at: next_expiry,
+        models.AuthSession.last_used_at: now,
+    }, synchronize_session=False)
+    if rotated != 1:
+        db.rollback()
+        raise HTTPException(status_code=401, detail="Refresh token is invalid or expired")
+    db.commit()
+    return _token_pair(user, session.id, next_refresh)
+
+
+@router.post("/logout", response_model=schemas.AuthMessage)
+def logout(request: schemas.RefreshTokenRequest, db: Session = Depends(get_db)):
+    payload = _decode_refresh_token(request.refresh_token)
+    token_hash = _refresh_hash(request.refresh_token)
+    session = db.query(models.AuthSession).filter(
+        models.AuthSession.id == payload["sid"],
+        models.AuthSession.refresh_token_hash == token_hash,
+        models.AuthSession.revoked_at.is_(None),
+    ).first()
+    if session:
+        user = db.query(models.User).filter(models.User.id == session.user_id).first()
+        session.revoked_at = _utc_now()
+        if user:
+            db.add(models.AuditLog(
+                actor_user_id=user.id,
+                actor_role=user.role,
+                action="auth.logout",
+                target_type="user",
+                target_id=str(user.id),
+                details=json.dumps({"session_id": session.id}),
+            ))
+        db.commit()
+    return {"message": "Signed out successfully."}
 
 
 @router.post("/google", response_model=schemas.Token)
@@ -544,6 +732,7 @@ def change_password(
     request: schemas.PasswordChange,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    http_request: Request = None,
 ):
     if request.new_password != request.confirm_password:
         raise HTTPException(status_code=400, detail="Passwords do not match")
@@ -552,15 +741,23 @@ def change_password(
     validate_strong_password(request.new_password)
     current_user.hashed_password = get_password_hash(request.new_password)
     current_user.must_change_password = False
-    if current_user.role in {"STAFF", "SUPER_ADMIN"}:
-        db.add(models.AuditLog(
-            actor_user_id=current_user.id,
-            actor_role=current_user.role,
-            action="auth.password_changed",
-            target_type="user",
-            target_id=str(current_user.id),
-            details=json.dumps({"role": current_user.role, "must_change_password": False}),
-        ))
+    current_session_id = None
+    if http_request:
+        bearer = http_request.headers.get("authorization", "")
+        if bearer.lower().startswith("bearer "):
+            try:
+                current_session_id = jose_jwt.decode(bearer[7:].strip(), JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM]).get("sid")
+            except jose_jwt.PyJWTError:
+                current_session_id = None
+    revoke_user_sessions(db, current_user.id, except_session_id=current_session_id)
+    db.add(models.AuditLog(
+        actor_user_id=current_user.id,
+        actor_role=current_user.role,
+        action="auth.password_changed",
+        target_type="user",
+        target_id=str(current_user.id),
+        details=json.dumps({"role": current_user.role, "must_change_password": False}),
+    ))
     db.commit()
     return {"message": "Password updated successfully."}
 
@@ -581,6 +778,13 @@ def accept_staff_invite(request: schemas.StaffInviteAccept, db: Session = Depend
     user.is_active = True
     user.invite_token_hash = None
     user.invite_expires_at = None
+    db.add(models.AuditLog(
+        actor_user_id=user.id,
+        actor_role=user.role,
+        action="auth.staff_invite_accepted",
+        target_type="user",
+        target_id=str(user.id),
+    ))
     db.commit()
     return {"message": "Staff access is ready. You can now sign in."}
 

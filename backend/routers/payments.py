@@ -9,6 +9,7 @@ from database import get_db
 import models
 import schemas
 from auth import get_current_manager, get_current_super_admin, require_permission
+from routers.inventory import deduct_order_recipe_stock, restore_order_recipe_stock
 
 router = APIRouter(prefix="/payments", tags=["Payments"])
 ALLOWED_METHODS = {"Cash", "Cash on delivery", "Credit Card", "KHQR", "Mobile Banking", "Bank Transfer"}
@@ -131,6 +132,7 @@ def collect_order_payment(
         actor_role=staff.role,
     )
     try:
+        deduct_order_recipe_stock(db, order, staff)
         db.add(payment)
         db.flush()
         _audit_financial(db, staff, "payment.collected", payment)
@@ -196,6 +198,8 @@ def create_payment(payment_in: schemas.PaymentCreate, db: Session = Depends(get_
         reason=reason,
     )
     try:
+        if payment_in.status == "Completed":
+            deduct_order_recipe_stock(db, order, staff, reason)
         db.add(payment)
         db.flush()
         _audit_financial(db, staff, "payment.manually_recorded", payment, reason)
@@ -248,6 +252,7 @@ def _create_correction(
     try:
         db.add(correction)
         db.flush()
+        restore_order_recipe_stock(db, order, correction, original, actor)
         _update_order_settlement_state(db, order)
         _audit_financial(db, actor, action, correction, reason)
         db.commit()

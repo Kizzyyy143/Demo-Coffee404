@@ -46,7 +46,7 @@ class EmailOtpTests(unittest.TestCase):
 
     def test_registration_creates_pending_account_and_sends_hashed_six_digit_code(self):
         request = schemas.UserCreate(
-            username="new-guest", email="new@example.com", password="coffee-password", full_name="New Guest", phone="",
+            username="new-guest", email="new@example.com", password="NewCoffeeGuest123", full_name="New Guest", phone="",
         )
         with patch.object(auth_router, "send_email_otp") as send:
             result = auth_router.register_user(request, self.session)
@@ -96,10 +96,14 @@ class EmailOtpTests(unittest.TestCase):
 
     def test_password_reset_changes_password_and_invalidates_code(self):
         user = self.create_user(verified=True)
+        old_session = auth_router.login(type("Login", (), {"username": user.username, "password": "coffee-password"})(), self.session)
         code = self.issue_code(user, "reset")
-        request = schemas.PasswordResetConfirm(email=user.email, code=code, new_password="new-coffee-password")
+        request = schemas.PasswordResetConfirm(email=user.email, code=code, new_password="NewCoffeePassword123")
         auth_router.confirm_password_reset(request, self.session)
-        result = auth_router.login(type("Login", (), {"username": user.username, "password": "new-coffee-password"})(), self.session)
+        with self.assertRaises(HTTPException) as revoked:
+            get_current_user(token=old_session["access_token"], db=self.session)
+        self.assertEqual(revoked.exception.status_code, 401)
+        result = auth_router.login(type("Login", (), {"username": user.username, "password": "NewCoffeePassword123"})(), self.session)
         self.assertEqual(get_current_user(token=result["access_token"], db=self.session).id, user.id)
         self.assertIsNone(user.password_reset_code_hash)
         with self.assertRaises(HTTPException):

@@ -1,13 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Search, AlertTriangle, CheckCircle, Package, X } from 'lucide-react';
+import { Plus, Edit2, Trash2, Search, AlertTriangle, CheckCircle, Package, X, History, ChefHat, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react';
 import Header from '../../components/Header';
-import { inventoryAPI } from '../../services/api';
+import { inventoryAPI, productsAPI } from '../../services/api';
 
 const Inventory = () => {
   const [inventory, setInventory] = useState([]);
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
+  const [movements, setMovements] = useState([]);
+  const [alerts, setAlerts] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [movementItem, setMovementItem] = useState(null);
+  const [movementForm, setMovementForm] = useState({ movement_type: 'STOCK_IN', quantity: 1, reason: '' });
+  const [recipeProduct, setRecipeProduct] = useState('');
+  const [recipeRows, setRecipeRows] = useState([]);
+  const [showRecipe, setShowRecipe] = useState(false);
+  const [pageError, setPageError] = useState('');
   const [formData, setFormData] = useState({
     item_name: '',
     category: 'Beans',
@@ -19,11 +28,60 @@ const Inventory = () => {
 
   const fetchInventory = async () => {
     try {
-      const data = await inventoryAPI.getAll();
+      const [data, history, lowStock, menu] = await Promise.all([
+        inventoryAPI.getAll(), inventoryAPI.getMovements(), inventoryAPI.getAlerts(), productsAPI.getAll(),
+      ]);
       setInventory(data);
+      setMovements(history);
+      setAlerts(lowStock);
+      setProducts(menu);
     } catch (err) {
       console.error('Failed to load inventory', err);
+      setPageError(err.response?.data?.detail || 'Could not load inventory data.');
     }
+  };
+
+  const openMovement = (item, movement_type) => {
+    setMovementItem(item);
+    setMovementForm({ movement_type, quantity: movement_type === 'ADJUSTMENT' ? item.quantity : 1, reason: '' });
+  };
+
+  const saveMovement = async (event) => {
+    event.preventDefault();
+    if (!movementItem) return;
+    try {
+      await inventoryAPI.createMovement(movementItem.id, { ...movementForm, quantity: Number(movementForm.quantity) });
+      setMovementItem(null);
+      await fetchInventory();
+    } catch (err) { setPageError(err.response?.data?.detail || 'Could not save stock movement.'); }
+  };
+
+  const openRecipe = async () => {
+    const productId = recipeProduct || products[0]?.id;
+    if (!productId) return;
+    setRecipeProduct(String(productId));
+    try {
+      const existing = await inventoryAPI.getRecipe(productId);
+      setRecipeRows(existing.map((row) => ({ inventory_id: row.inventory_id, quantity_required: row.quantity_required })));
+      setShowRecipe(true);
+    } catch (err) { setPageError(err.response?.data?.detail || 'Could not load recipe.'); }
+  };
+
+  const changeRecipeProduct = async (productId) => {
+    setRecipeProduct(productId);
+    try {
+      const existing = await inventoryAPI.getRecipe(productId);
+      setRecipeRows(existing.map((row) => ({ inventory_id: row.inventory_id, quantity_required: row.quantity_required })));
+    } catch { setRecipeRows([]); }
+  };
+
+  const saveRecipe = async (event) => {
+    event.preventDefault();
+    try {
+      await inventoryAPI.updateRecipe(Number(recipeProduct), recipeRows.map((row) => ({ inventory_id: Number(row.inventory_id), quantity_required: Number(row.quantity_required) })));
+      setShowRecipe(false);
+      await fetchInventory();
+    } catch (err) { setPageError(err.response?.data?.detail || 'Could not save product recipe.'); }
   };
 
   useEffect(() => {
@@ -99,6 +157,8 @@ const Inventory = () => {
       <Header title="Raw Ingredients & Inventory" />
 
       <div className="admin-body">
+        {pageError && <div className="auth-error-banner" role="alert">{pageError}</div>}
+        {alerts.length > 0 && <section className="inventory-alert-panel"><AlertTriangle size={18} /><div><strong>{alerts.length} low-stock item{alerts.length === 1 ? '' : 's'}</strong><span>{alerts.map((row) => `${row.item_name}${row.out_of_stock ? ' (out of stock)' : ''}`).join(' · ')}</span></div></section>}
         <div className="admin-toolbar">
           <div className="admin-search-wrap">
             <Search size={18} />
@@ -110,9 +170,7 @@ const Inventory = () => {
             />
           </div>
 
-          <button className="btn-primary" onClick={handleOpenAdd}>
-            <Plus size={18} /> Add Stock Item
-          </button>
+          <div className="inventory-toolbar-actions"><button className="btn-secondary" onClick={openRecipe} disabled={!products.length}><ChefHat size={17} /> Manage recipes</button><button className="btn-primary" onClick={handleOpenAdd}><Plus size={18} /> Add Stock Item</button></div>
         </div>
 
         <div className="table-responsive">
@@ -145,7 +203,9 @@ const Inventory = () => {
                     </td>
                     <td>${Number(item.cost_per_unit).toFixed(2)} / {item.unit}</td>
                     <td>
-                      {isLow ? (
+                      {item.quantity <= 0 ? (
+                        <span className="stock-warning-badge"><AlertTriangle size={14} /> Out of stock</span>
+                      ) : isLow ? (
                         <span className="stock-warning-badge">
                           <AlertTriangle size={14} /> Low Stock
                         </span>
@@ -157,6 +217,9 @@ const Inventory = () => {
                     </td>
                     <td>
                       <div className="table-actions">
+                        <button onClick={() => openMovement(item, 'STOCK_IN')} className="btn-icon-edit" title="Stock in" aria-label={`Stock in ${item.item_name}`}><ArrowDownToLine size={15} /></button>
+                        <button onClick={() => openMovement(item, 'STOCK_OUT')} className="btn-icon-edit" title="Stock out" aria-label={`Stock out ${item.item_name}`}><ArrowUpFromLine size={15} /></button>
+                        <button onClick={() => openMovement(item, 'ADJUSTMENT')} className="btn-icon-edit" title="Adjust stock" aria-label={`Adjust ${item.item_name}`}><Edit2 size={15} /></button>
                         <button onClick={() => handleOpenEdit(item)} className="btn-icon-edit"><Edit2 size={15} /></button>
                         <button onClick={() => handleDelete(item.id)} className="btn-icon-del"><Trash2 size={15} /></button>
                       </div>
@@ -167,6 +230,7 @@ const Inventory = () => {
             </tbody>
           </table>
         </div>
+        <section className="panel-box inventory-history-panel"><div className="panel-header"><h2><History size={18} /> Stock movement history</h2></div><div className="table-responsive"><table className="custom-table"><thead><tr><th>When</th><th>Ingredient</th><th>Movement</th><th>Change</th><th>After</th><th>Actor</th><th>Reason / Order</th></tr></thead><tbody>{movements.map((row) => <tr key={row.id}><td>{new Date(row.created_at).toLocaleString('en-US')}</td><td>{row.inventory_name}</td><td>{row.movement_type.replaceAll('_', ' ')}</td><td className={row.quantity < 0 ? 'inventory-negative' : 'inventory-positive'}>{row.quantity > 0 ? '+' : ''}{Number(row.quantity).toLocaleString('en-US')} {row.unit}</td><td>{Number(row.quantity_after).toLocaleString('en-US')} {row.unit}</td><td>{row.actor_role || 'System'}{row.actor_user_id ? ` #${row.actor_user_id}` : ''}</td><td>{row.reason || (row.order_id ? `Order #${row.order_id}` : '—')}</td></tr>)}{!movements.length && <tr><td colSpan="7">No stock movements yet.</td></tr>}</tbody></table></div></section>
       </div>
 
       {showModal && (
@@ -252,6 +316,8 @@ const Inventory = () => {
           </div>
         </div>
       )}
+      {movementItem && <div className="modal-overlay" onClick={() => setMovementItem(null)}><section className="admin-modal inventory-action-modal" onClick={(event) => event.stopPropagation()}><div className="modal-header"><h2>{movementForm.movement_type.replace('_', ' ')} · {movementItem.item_name}</h2><button type="button" className="close-btn" onClick={() => setMovementItem(null)}><X size={18} /></button></div><form className="admin-form" onSubmit={saveMovement}><label>{movementForm.movement_type === 'ADJUSTMENT' ? `Set actual stock (${movementItem.unit})` : `Quantity (${movementItem.unit})`}<input type="number" min="0" step="0.001" required value={movementForm.quantity} onChange={(event) => setMovementForm((value) => ({ ...value, quantity: event.target.value }))} /></label><label>Reason<input maxLength="500" value={movementForm.reason} onChange={(event) => setMovementForm((value) => ({ ...value, reason: event.target.value }))} placeholder="Optional note" /></label><div className="modal-actions"><button className="btn-secondary" type="button" onClick={() => setMovementItem(null)}>Cancel</button><button className="btn-primary" type="submit">Record movement</button></div></form></section></div>}
+      {showRecipe && <div className="modal-overlay" onClick={() => setShowRecipe(false)}><section className="admin-modal recipe-editor-modal" onClick={(event) => event.stopPropagation()}><div className="modal-header"><h2>Product recipe</h2><button type="button" className="close-btn" onClick={() => setShowRecipe(false)}><X size={18} /></button></div><form className="admin-form" onSubmit={saveRecipe}><label>Menu product<select value={recipeProduct} onChange={(event) => changeRecipeProduct(event.target.value)}>{products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select></label><p className="text-muted">Quantities are consumed once for each product unit when its payment is confirmed.</p>{recipeRows.map((row, index) => <div className="recipe-editor-row" key={`${row.inventory_id}-${index}`}><select aria-label="Ingredient" value={row.inventory_id} onChange={(event) => setRecipeRows((current) => current.map((item, i) => i === index ? { ...item, inventory_id: Number(event.target.value) } : item))}>{inventory.map((item) => <option key={item.id} value={item.id}>{item.item_name} ({item.unit})</option>)}</select><input aria-label="Quantity per product" type="number" min="0.001" step="0.001" value={row.quantity_required} onChange={(event) => setRecipeRows((current) => current.map((item, i) => i === index ? { ...item, quantity_required: event.target.value } : item))} /><button type="button" className="btn-secondary" onClick={() => setRecipeRows((current) => current.filter((_, i) => i !== index))}>Remove</button></div>)}<button type="button" className="btn-secondary" disabled={!inventory.length} onClick={() => setRecipeRows((current) => [...current, { inventory_id: inventory[0].id, quantity_required: 1 }])}>Add ingredient</button><div className="modal-actions"><button className="btn-secondary" type="button" onClick={() => setShowRecipe(false)}>Cancel</button><button className="btn-primary" type="submit">Save recipe</button></div></form></section></div>}
     </div>
   );
 };

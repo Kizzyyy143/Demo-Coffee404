@@ -2,13 +2,15 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from auth import get_current_manager, get_current_super_admin, get_password_hash, validate_strong_password
+from auth import get_current_manager, get_current_super_admin, get_password_hash, revoke_user_sessions, validate_strong_password
 from database import get_db
 from email_service import send_staff_invite_email
 import models
@@ -50,6 +52,7 @@ def _invite(user: models.User, db: Session):
     user.invite_expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=24)
     user.is_active = False
     user.email_verified = False
+    revoke_user_sessions(db, user.id)
     db.commit()
     base_url = os.getenv("FRONTEND_BASE_URL", "http://localhost:5173").rstrip("/")
     invite_url = f"{base_url}/staff/accept-invite?token={token}"
@@ -67,15 +70,83 @@ def list_roles(db: Session = Depends(get_db), _admin: models.User = Depends(get_
     return db.query(models.Role).order_by(models.Role.id).all()
 
 
+@router.get("/public-settings", response_model=schemas.PublicSiteSettingsResponse)
+def get_public_site_settings(request: Request, db: Session = Depends(get_db)):
+    settings = {row.key: row.value for row in db.query(models.SystemSetting).filter(
+        models.SystemSetting.key.in_(("home_hero_image_url", "approach_image_url"))
+    ).all()}
+    base_url = str(request.base_url).rstrip("/")
+    return {
+        "hero_image_url": f"{base_url}{settings['home_hero_image_url']}" if settings.get("home_hero_image_url") else None,
+        "approach_image_url": f"{base_url}{settings['approach_image_url']}" if settings.get("approach_image_url") else None,
+    }
+
+
 @router.get("/settings", response_model=schemas.SystemSettingsResponse)
-def get_system_settings(db: Session = Depends(get_db), _admin: models.User = Depends(get_current_super_admin)):
+def get_system_settings(request: Request, db: Session = Depends(get_db), _admin: models.User = Depends(get_current_super_admin)):
+    saved_images = {row.key: row.value for row in db.query(models.SystemSetting).filter(
+        models.SystemSetting.key.in_(("home_hero_image_url", "approach_image_url"))
+    ).all()}
     return {
         "app_environment": os.getenv("APP_ENV", "development"),
         "google_oauth_enabled": bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET")),
         "email_delivery_enabled": bool(os.getenv("MAIL_USERNAME") and os.getenv("MAIL_PASSWORD") and os.getenv("MAIL_FROM")),
         "role_names": [role.name for role in db.query(models.Role).order_by(models.Role.id).all()],
         "staff_permissions": [permission.key for permission in db.query(models.StaffPermission).order_by(models.StaffPermission.key).all()],
+        "hero_image_url": f"{str(request.base_url).rstrip('/')}{saved_images['home_hero_image_url']}" if saved_images.get("home_hero_image_url") else None,
+        "approach_image_url": f"{str(request.base_url).rstrip('/')}{saved_images['approach_image_url']}" if saved_images.get("approach_image_url") else None,
     }
+
+
+def _update_site_image(
+    setting_key: str,
+    payload: schemas.SystemHeroImageUpdate,
+    request: Request,
+    db: Session,
+    admin: models.User,
+):
+    image_path = urlparse(payload.image_url).path
+    if not re.fullmatch(r"/uploads/[a-f0-9]{32}\.(?:jpg|png|webp|gif)", image_path, flags=re.IGNORECASE):
+        raise HTTPException(status_code=400, detail="Choose an image uploaded to CoffeeWeb first")
+
+    setting = db.query(models.SystemSetting).filter(models.SystemSetting.key == setting_key).first()
+    if setting is None:
+        setting = models.SystemSetting(key=setting_key)
+        db.add(setting)
+    setting.value = image_path
+    setting.updated_by_user_id = admin.id
+    db.add(models.AuditLog(
+        actor_user_id=admin.id,
+        actor_role=admin.role,
+        action="system.hero_image_updated",
+        target_type="system_setting",
+        target_id=setting_key,
+        details=json.dumps({"image_path": image_path}, sort_keys=True),
+    ))
+    db.commit()
+    return {"image_url": f"{str(request.base_url).rstrip('/')}{image_path}"}
+
+
+@router.put("/settings/hero-image", response_model=schemas.PublicSiteSettingsResponse)
+def update_home_hero_image(
+    payload: schemas.SystemHeroImageUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(get_current_super_admin),
+):
+    saved = _update_site_image("home_hero_image_url", payload, request, db, admin)
+    return {"hero_image_url": saved["image_url"]}
+
+
+@router.put("/settings/approach-image", response_model=schemas.PublicSiteSettingsResponse)
+def update_approach_image(
+    payload: schemas.SystemHeroImageUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(get_current_super_admin),
+):
+    saved = _update_site_image("approach_image_url", payload, request, db, admin)
+    return {"approach_image_url": saved["image_url"]}
 
 
 @router.get("/permissions", response_model=list[schemas.PermissionResponse])
@@ -164,6 +235,8 @@ def update_staff(
     if request.is_active is not None:
         user.is_active = request.is_active
         changes["is_active"] = request.is_active
+        if not request.is_active:
+            revoke_user_sessions(db, user.id)
     permission_delta = None
     if request.permissions is not None:
         before = set(user.permissions)
@@ -217,6 +290,7 @@ def reset_staff_password(
     validate_strong_password(request.password)
     user.hashed_password = get_password_hash(request.password)
     user.must_change_password = True
+    revoke_user_sessions(db, user.id)
     _audit(db, admin, "staff.password_reset", "user", user.id, {"must_change_password": True})
     db.commit()
     return {"message": "Staff password reset. They must change it after signing in."}
@@ -347,6 +421,8 @@ def update_admin_account(
     if request.is_active is not None:
         user.is_active = request.is_active
         changes["is_active"] = request.is_active
+        if not request.is_active:
+            revoke_user_sessions(db, user.id)
     _audit(db, actor, "admin.updated", "user", user.id, changes)
     db.commit()
     db.refresh(user)
@@ -368,6 +444,7 @@ def reset_admin_password(
     validate_strong_password(request.password)
     user.hashed_password = get_password_hash(request.password)
     user.must_change_password = True
+    revoke_user_sessions(db, user.id)
     _audit(db, actor, "admin.password_reset", "user", user.id, {"must_change_password": True})
     db.commit()
     return {"message": "Admin password reset. They must change it after signing in."}

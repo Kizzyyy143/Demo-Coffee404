@@ -137,7 +137,7 @@ const Employees = () => {
                   <td>
                     <span className={`badge-shift ${emp.shift.toLowerCase()}`}>{emp.shift}</span>
                   </td>
-                  <td className="font-semibold">${Number(emp.salary).toLocaleString()}</td>
+                  <td className="font-semibold">${Number(emp.salary).toLocaleString('en-US')}</td>
                   <td>
                     <div className="contact-cell">
                       <span><Mail size={13} /> {emp.email}</span>

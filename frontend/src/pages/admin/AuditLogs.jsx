@@ -15,7 +15,7 @@ const AuditLogs = () => {
         <div className="table-responsive"><table className="custom-table">
           <thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Action</th><th>Order</th><th>Transaction</th><th>Amount</th><th>Reason</th><th>Details</th></tr></thead>
           <tbody>{entries.map((entry) => <tr key={entry.id}>
-            <td>{new Date(entry.created_at).toLocaleString()}</td>
+            <td>{new Date(entry.created_at).toLocaleString('en-US')}</td>
             <td>{entry.actor_username || 'Guest/System'}</td>
             <td>{entry.actor_role || '—'}</td>
             <td><span className="rbac-small-chip"><ScrollText size={13} /> {entry.action}</span></td>

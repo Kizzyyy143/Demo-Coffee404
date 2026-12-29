@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,6 +18,15 @@ PROMO_RULES = {
     "SWEET20": (20, 20),
 }
 ALLOWED_ORDER_STATUSES = {"Pending", "Preparing", "Ready", "Completed", "Cancelled"}
+POS_EXTRAS = {"extra espresso": 0.75, "oat milk": 0.50, "pearls": 0.75, "vanilla": 0.50}
+
+
+def _configured_rate(name: str) -> float:
+    try:
+        value = float(os.getenv(name, "0") or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    return max(0.0, min(100.0, value))
 
 
 def _audit(db: Session, actor: models.User, action: str, order: models.Order, details=None):
@@ -97,10 +107,15 @@ def _calculate_items(db: Session, items: List[schemas.OrderItemCreate]):
         ).first()
         if not product:
             raise HTTPException(status_code=400, detail="One or more products are unavailable")
+        extras = list(dict.fromkeys(extra.strip().lower() for extra in item.extras))
+        if any(extra not in POS_EXTRAS for extra in extras):
+            raise HTTPException(status_code=400, detail="One or more selected add-ons are unavailable")
         size_adjustment = {"Small": -0.50, "Medium": 0.0, "Large": 0.75}[item.size]
         beverage_adjustment = 0.50 if item.beverage_type == "frappe" else 0.0
-        unit_price = round(max(0.0, product.price + size_adjustment + beverage_adjustment), 2)
-        item_name = f"{product.name} ({item.size}, {item.sugar} sugar, {item.beverage_type.title()})"
+        extras_adjustment = sum(POS_EXTRAS[extra] for extra in extras)
+        unit_price = round(max(0.0, product.price + size_adjustment + beverage_adjustment + extras_adjustment), 2)
+        extras_label = f", Extras: {', '.join(extra.title() for extra in extras)}" if extras else ""
+        item_name = f"{product.name} ({item.size}, {item.sugar} sugar, {item.beverage_type.title()}{extras_label})"
         priced_items.append((item, product, unit_price, item_name))
     subtotal = round(sum(item.quantity * unit_price for item, _product, unit_price, _name in priced_items), 2)
     return priced_items, subtotal
@@ -133,6 +148,26 @@ def get_my_orders(current_user: models.User = Depends(get_current_user), db: Ses
     return db.query(models.Order).filter(models.Order.user_id == current_user.id).order_by(models.Order.created_at.desc()).all()
 
 
+@router.post("/pos/quote", response_model=schemas.OrderQuoteResponse)
+def quote_pos_order(request: schemas.OrderQuoteRequest, db: Session = Depends(get_db), actor: models.User = Depends(require_permission("manage_orders"))):
+    if actor.role == "STAFF" and request.discount_code:
+        raise HTTPException(status_code=403, detail="Staff cannot apply discounts")
+    _priced, subtotal = _calculate_items(db, request.items)
+    _code, discount_amount, _total = _price_total(subtotal, request.discount_code)
+    base = max(0.0, subtotal - discount_amount)
+    tax_rate = _configured_rate("POS_TAX_RATE_PERCENT")
+    service_rate = _configured_rate("POS_SERVICE_CHARGE_RATE_PERCENT")
+    tax_amount = round(base * tax_rate / 100, 2)
+    service_amount = round(base * service_rate / 100, 2)
+    return schemas.OrderQuoteResponse(
+        subtotal_amount=subtotal,
+        discount_amount=discount_amount,
+        tax_amount=tax_amount,
+        service_charge_amount=service_amount,
+        total_amount=round(base + tax_amount + service_amount, 2),
+    )
+
+
 @router.get("/{order_id}", response_model=schemas.OrderResponse)
 def get_order(order_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(get_current_user)):
     order = db.query(models.Order).filter(models.Order.id == order_id).first()
@@ -151,11 +186,24 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
         raise HTTPException(status_code=400, detail="Unsupported payment method")
     if not order_in.items:
         raise HTTPException(status_code=400, detail="An order must contain at least one item")
+    if current_user and current_user.role == "STAFF" and "manage_orders" not in get_user_permission_keys(db, current_user.id):
+        raise HTTPException(status_code=403, detail="You do not have permission to create orders")
+    if order_in.sales_channel == "pos" and (not current_user or current_user.role not in {"STAFF", "ADMIN", "SUPER_ADMIN"}):
+        raise HTTPException(status_code=403, detail="POS orders require an authorized cashier account")
+    if order_in.sales_channel == "pos" and current_user.role == "STAFF" and "manage_orders" not in get_user_permission_keys(db, current_user.id):
+        raise HTTPException(status_code=403, detail="You do not have permission to use the POS")
     if current_user and current_user.role == "STAFF" and order_in.discount_code:
         raise HTTPException(status_code=403, detail="Staff cannot apply discounts")
 
     priced_items, subtotal = _calculate_items(db, order_in.items)
-    discount_code, discount_amount, total_amount = _price_total(subtotal, order_in.discount_code)
+    discount_code, discount_amount, storefront_total = _price_total(subtotal, order_in.discount_code)
+    delivery_fee = round(max(0.0, storefront_total - subtotal + discount_amount), 2) if order_in.sales_channel == "storefront" else 0.0
+    tax_rate = _configured_rate("POS_TAX_RATE_PERCENT") if order_in.sales_channel == "pos" else 0.0
+    service_rate = _configured_rate("POS_SERVICE_CHARGE_RATE_PERCENT") if order_in.sales_channel == "pos" else 0.0
+    taxable_base = max(0.0, subtotal - discount_amount)
+    tax_amount = round(taxable_base * tax_rate / 100, 2)
+    service_charge_amount = round(taxable_base * service_rate / 100, 2)
+    total_amount = round(taxable_base + delivery_fee + tax_amount + service_charge_amount, 2)
     order = models.Order(
         order_number=f"ORD-{uuid.uuid4().hex[:8].upper()}",
         customer_id=None,
@@ -164,6 +212,11 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
         total_amount=total_amount,
         discount_code=discount_code,
         discount_amount=discount_amount,
+        subtotal_amount=subtotal,
+        tax_amount=tax_amount,
+        service_charge_amount=service_charge_amount,
+        delivery_fee=delivery_fee,
+        sales_channel=order_in.sales_channel,
         status="Pending",
         payment_status="Unpaid",
         notes=order_in.notes,
@@ -217,6 +270,7 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
         )
         db.commit()
         db.refresh(order)
+        order.cashier_name = (current_user.full_name or current_user.username) if order_in.sales_channel == "pos" and current_user else None
         return order
     except Exception:
         db.rollback()
@@ -243,7 +297,14 @@ def update_unpaid_order_items(
     if actor.role == "STAFF" and (requested_discount or order.discount_code):
         raise HTTPException(status_code=403, detail="Staff cannot apply or modify discounted orders")
     priced_items, subtotal = _calculate_items(db, request.items)
-    discount_code, discount_amount, total_amount = _price_total(subtotal, requested_discount)
+    discount_code, discount_amount, storefront_total = _price_total(subtotal, requested_discount)
+    delivery_fee = round(max(0.0, storefront_total - subtotal + discount_amount), 2) if order.sales_channel != "pos" else 0.0
+    tax_rate = _configured_rate("POS_TAX_RATE_PERCENT") if order.sales_channel == "pos" else 0.0
+    service_rate = _configured_rate("POS_SERVICE_CHARGE_RATE_PERCENT") if order.sales_channel == "pos" else 0.0
+    taxable_base = max(0.0, subtotal - discount_amount)
+    tax_amount = round(taxable_base * tax_rate / 100, 2)
+    service_charge_amount = round(taxable_base * service_rate / 100, 2)
+    total_amount = round(taxable_base + delivery_fee + tax_amount + service_charge_amount, 2)
     try:
         # Compare-and-set protects against a payment collection committing concurrently.
         claimed = db.query(models.Order).filter(
@@ -255,6 +316,10 @@ def update_unpaid_order_items(
             models.Order.total_amount: total_amount,
             models.Order.discount_code: discount_code,
             models.Order.discount_amount: discount_amount,
+            models.Order.subtotal_amount: subtotal,
+            models.Order.tax_amount: tax_amount,
+            models.Order.service_charge_amount: service_charge_amount,
+            models.Order.delivery_fee: delivery_fee,
             models.Order.financial_revision: models.Order.financial_revision + 1,
         }, synchronize_session=False)
         if not claimed:

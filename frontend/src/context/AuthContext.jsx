@@ -19,6 +19,14 @@ export const AuthProvider = ({ children }) => {
   const [authReady, setAuthReady] = useState(() => !localStorage.getItem('token'));
 
   useEffect(() => {
+    const synchronizeToken = (event) => {
+      if (typeof event.detail === 'string') setToken(event.detail);
+    };
+    window.addEventListener('coffeeweb:token-updated', synchronizeToken);
+    return () => window.removeEventListener('coffeeweb:token-updated', synchronizeToken);
+  }, []);
+
+  useEffect(() => {
     if (!token) {
       setAuthReady(true);
       return undefined;
@@ -45,6 +53,7 @@ export const AuthProvider = ({ children }) => {
     }).catch(() => {
       if (cancelled) return;
       localStorage.removeItem('token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('user');
       setToken(null);
       setUser(null);
@@ -57,6 +66,7 @@ export const AuthProvider = ({ children }) => {
     try {
       const data = await loginFn(username, password);
       localStorage.setItem('token', data.access_token);
+      localStorage.setItem('refresh_token', data.refresh_token);
       const userData = {
         id: data.user_id,
         username: data.username,
@@ -156,6 +166,7 @@ export const AuthProvider = ({ children }) => {
         must_change_password: !!data.must_change_password,
       };
       localStorage.setItem('token', data.access_token);
+      localStorage.setItem('refresh_token', data.refresh_token);
       localStorage.setItem('user', JSON.stringify(userData));
       setToken(data.access_token);
       setUser(userData);
@@ -167,11 +178,19 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const logout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('user');
-    setToken(null);
-    setUser(null);
+  const logout = async () => {
+    const refreshToken = localStorage.getItem('refresh_token');
+    try {
+      if (refreshToken) await authAPI.logout(refreshToken);
+    } catch {
+      // Clear local credentials even when the network is unavailable; server tokens expire independently.
+    } finally {
+      localStorage.removeItem('token');
+      localStorage.removeItem('refresh_token');
+      localStorage.removeItem('user');
+      setToken(null);
+      setUser(null);
+    }
   };
 
   const isAdmin = user?.role === 'ADMIN';

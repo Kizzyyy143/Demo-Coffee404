@@ -5,6 +5,8 @@ from datetime import datetime
 # Token Schemas
 class Token(BaseModel):
     access_token: str
+    refresh_token: str
+    expires_in: int
     token_type: str
     user_id: int
     username: str
@@ -33,7 +35,7 @@ class UserBase(BaseModel):
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50)
     email: EmailStr
-    password: str = Field(min_length=8, max_length=72)
+    password: str = Field(min_length=12, max_length=72)
     full_name: Optional[str] = Field(default=None, max_length=100)
     phone: Optional[str] = Field(default=None, max_length=30)
 
@@ -48,7 +50,7 @@ class EmailOtpVerify(EmailOtpRequest):
     code: str = Field(pattern=r"^\d{6}$")
 
 class PasswordResetConfirm(EmailOtpVerify):
-    new_password: str = Field(min_length=8, max_length=72)
+    new_password: str = Field(min_length=12, max_length=72)
 
 class AuthMessage(BaseModel):
     message: str
@@ -59,6 +61,9 @@ class UserLogin(BaseModel):
 
 class SocialLoginRequest(BaseModel):
     id_token: str
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(min_length=32, max_length=4096)
 
 class GoogleCodeExchangeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=2048)
@@ -120,7 +125,7 @@ class StaffResponse(BaseModel):
 
 class StaffInviteAccept(BaseModel):
     token: str = Field(min_length=32, max_length=256)
-    password: str = Field(min_length=8, max_length=72)
+    password: str = Field(min_length=12, max_length=72)
 
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=72)
@@ -157,6 +162,17 @@ class SystemSettingsResponse(BaseModel):
     email_delivery_enabled: bool
     role_names: List[str]
     staff_permissions: List[str]
+    hero_image_url: Optional[str] = None
+    approach_image_url: Optional[str] = None
+
+
+class SystemHeroImageUpdate(BaseModel):
+    image_url: str = Field(min_length=1, max_length=500)
+
+
+class PublicSiteSettingsResponse(BaseModel):
+    hero_image_url: Optional[str] = None
+    approach_image_url: Optional[str] = None
 
 # Category Schemas
 class CategoryBase(BaseModel):
@@ -231,12 +247,12 @@ class EmployeeResponse(EmployeeBase):
 
 # Inventory Schemas
 class InventoryBase(BaseModel):
-    item_name: str
-    category: Optional[str] = "Beans"
-    quantity: float
-    unit: Optional[str] = "kg"
-    min_threshold: Optional[float] = 10.0
-    cost_per_unit: Optional[float] = 0.0
+    item_name: str = Field(min_length=1, max_length=100)
+    category: Optional[str] = Field(default="Beans", max_length=50)
+    quantity: float = Field(ge=0)
+    unit: Optional[str] = Field(default="kg", max_length=20)
+    min_threshold: Optional[float] = Field(default=10.0, ge=0)
+    cost_per_unit: Optional[float] = Field(default=0.0, ge=0)
 
 class InventoryCreate(InventoryBase):
     pass
@@ -248,6 +264,78 @@ class InventoryResponse(InventoryBase):
     class Config:
         from_attributes = True
 
+class InventoryMovementCreate(BaseModel):
+    movement_type: str = Field(pattern="^(STOCK_IN|STOCK_OUT|ADJUSTMENT)$")
+    quantity: float = Field(gt=0, le=1000000)
+    reason: Optional[str] = Field(default=None, max_length=500)
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=180)
+
+class InventoryMovementResponse(BaseModel):
+    id: int
+    inventory_id: int
+    order_id: Optional[int] = None
+    order_item_id: Optional[int] = None
+    reversal_of_id: Optional[int] = None
+    movement_type: str
+    quantity: float
+    quantity_before: float
+    quantity_after: float
+    unit_cost: float
+    idempotency_key: Optional[str] = None
+    actor_user_id: Optional[int] = None
+    actor_role: Optional[str] = None
+    reason: Optional[str] = None
+    created_at: datetime
+    inventory_name: Optional[str] = None
+    unit: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class RecipeIngredientInput(BaseModel):
+    inventory_id: int = Field(gt=0)
+    quantity_required: float = Field(gt=0, le=100000)
+
+class ProductRecipeUpdate(BaseModel):
+    ingredients: List[RecipeIngredientInput] = Field(max_length=100)
+
+class RecipeIngredientResponse(BaseModel):
+    id: int
+    product_id: int
+    inventory_id: int
+    inventory_name: str
+    unit: str
+    quantity_required: float
+
+class InventoryAlertResponse(BaseModel):
+    id: int
+    item_name: str
+    quantity: float
+    unit: str
+    min_threshold: float
+    out_of_stock: bool
+
+class ExternalExpenseCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    category: str = Field(min_length=2, max_length=60)
+    amount: float = Field(gt=0, le=100000000)
+    payment_method: str = Field(pattern="^(Cash|Bank Transfer|Credit Card|Mobile Banking|KHQR)$")
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+class ExternalExpenseResponse(BaseModel):
+    id: int
+    name: str
+    category: str
+    amount: float
+    payment_method: str
+    notes: Optional[str] = None
+    actor_user_id: Optional[int] = None
+    actor_role: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
 # Order Schemas
 class OrderItemCreate(BaseModel):
     product_id: int = Field(gt=0)
@@ -255,6 +343,7 @@ class OrderItemCreate(BaseModel):
     size: str = Field(default="Medium", pattern="^(Small|Medium|Large)$")
     sugar: str = Field(default="100%", pattern=r"^(?:0|[1-9]\d?|1[0-4]\d|150)%$")
     beverage_type: str = Field(default="iced", pattern="^(iced|hot|frappe)$")
+    extras: List[str] = Field(default_factory=list, max_length=8)
 
 class OrderItemResponse(BaseModel):
     id: int
@@ -272,7 +361,19 @@ class OrderCreate(BaseModel):
     payment_method: Optional[str] = "Cash"
     notes: Optional[str] = None
     discount_code: Optional[str] = None
+    sales_channel: str = Field(default="storefront", pattern="^(storefront|pos)$")
     items: List[OrderItemCreate]
+
+class OrderQuoteRequest(BaseModel):
+    items: List[OrderItemCreate] = Field(min_length=1, max_length=100)
+    discount_code: Optional[str] = Field(default=None, max_length=40)
+
+class OrderQuoteResponse(BaseModel):
+    subtotal_amount: float
+    discount_amount: float
+    tax_amount: float
+    service_charge_amount: float
+    total_amount: float
 
 class OrderUpdate(BaseModel):
     status: Optional[str] = None
@@ -292,6 +393,12 @@ class OrderResponse(BaseModel):
     total_amount: float
     discount_code: Optional[str] = None
     discount_amount: float = 0
+    subtotal_amount: float = 0
+    tax_amount: float = 0
+    service_charge_amount: float = 0
+    delivery_fee: float = 0
+    sales_channel: str = "storefront"
+    cashier_name: Optional[str] = None
     status: str
     payment_status: str
     notes: Optional[str] = None
@@ -349,5 +456,9 @@ class DashboardReport(BaseModel):
     total_customers: int
     total_products: int
     low_stock_count: int
+    total_expenses: float = 0
+    operating_expenses: float = 0
+    cost_of_goods_sold: float = 0
+    estimated_profit: float = 0
     recent_orders: List[OrderResponse] = []
 

@@ -1,6 +1,7 @@
 import os
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
+import secrets
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -32,8 +33,18 @@ from routers import auth as auth_router
 from routers import orders as orders_router
 
 
-def _make_request(method: str, path: str) -> Request:
-    return Request({"type": "http", "method": method, "path": path, "headers": []})
+def _make_request(method: str, path: str, token: str | None = None) -> Request:
+    headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
+    return Request({"type": "http", "method": method, "path": path, "headers": headers})
+
+def _issue_access_token(db, user):
+    session_id = secrets.token_urlsafe(24)
+    db.add(models.AuthSession(
+        id=session_id, user_id=user.id, refresh_token_hash=secrets.token_hex(32),
+        expires_at=datetime.utcnow() + timedelta(days=1),
+    ))
+    db.commit()
+    return create_access_token({"sub": user.username, "role": user.role, "sid": session_id, "typ": "access"})
 
 
 class RbacTests(unittest.TestCase):
@@ -140,7 +151,7 @@ class RbacTests(unittest.TestCase):
 
     def test_public_registration_ignores_submitted_role_and_only_creates_customer(self):
         request = schemas.UserCreate(
-            username="public-user", email="public@example.com", password="coffee-password",
+            username="public-user", email="public@example.com", password="PublicCoffeePass123",
             full_name="Public User", role="SUPER_ADMIN",
         )
         with patch.object(auth_router, "_issue_email_otp"):
@@ -409,7 +420,7 @@ class RbacTests(unittest.TestCase):
             self.session,
             self.super_admin,
         )
-        token = auth_router.create_access_token({"sub": staff.username, "role": staff.role})
+        token = _issue_access_token(self.session, staff)
 
         # Blocked on operational APIs and PUT /api/auth/me.
         for method, path in (("GET", "/api/orders/"), ("PUT", "/api/auth/me")):
@@ -436,6 +447,7 @@ class RbacTests(unittest.TestCase):
             ),
             current_user=allowed_for_change,
             db=self.session,
+            http_request=_make_request("POST", "/api/auth/change-password", token),
         )
         self.session.refresh(staff)
         self.assertFalse(staff.must_change_password)
@@ -513,7 +525,7 @@ class RbacTests(unittest.TestCase):
         )
         self.session.add(inactive)
         self.session.commit()
-        token = auth_router.create_access_token({"sub": inactive.username})
+        token = _issue_access_token(self.session, inactive)
         with self.assertRaises(HTTPException) as disabled:
             get_current_user(token=token, db=self.session)
         self.assertEqual(disabled.exception.status_code, 403)
@@ -533,6 +545,47 @@ class RbacTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as denied:
             get_current_user(token=expired, db=self.session, request=_make_request("GET", "/api/auth/me"))
         self.assertEqual(denied.exception.status_code, 401)
+
+    def test_refresh_rotation_logout_revocation_and_login_audit(self):
+        user = models.User(
+            username="session-user", email="session@example.com", hashed_password=get_password_hash("SessionPass1234"),
+            role="CUSTOMER", email_verified=True, is_active=True,
+        )
+        self.session.add(user)
+        self.session.commit()
+        first = auth_router.login(
+            OAuth2PasswordRequestForm(username=user.username, password="SessionPass1234"),
+            self.session,
+        )
+        self.assertTrue(first["refresh_token"])
+        self.assertGreater(first["expires_in"], 0)
+        self.assertEqual(get_current_user(token=first["access_token"], db=self.session).id, user.id)
+        self.assertEqual(self.session.query(models.AuditLog).filter_by(action="auth.login").count(), 1)
+
+        second = auth_router.refresh_login_tokens(schemas.RefreshTokenRequest(refresh_token=first["refresh_token"]), self.session)
+        self.assertNotEqual(first["refresh_token"], second["refresh_token"])
+        with self.assertRaises(HTTPException) as replayed:
+            auth_router.refresh_login_tokens(schemas.RefreshTokenRequest(refresh_token=first["refresh_token"]), self.session)
+        self.assertEqual(replayed.exception.status_code, 401)
+        self.assertEqual(get_current_user(token=second["access_token"], db=self.session).id, user.id)
+
+        auth_router.logout(schemas.RefreshTokenRequest(refresh_token=second["refresh_token"]), self.session)
+        with self.assertRaises(HTTPException) as revoked:
+            get_current_user(token=second["access_token"], db=self.session)
+        self.assertEqual(revoked.exception.status_code, 401)
+        self.assertEqual(self.session.query(models.AuditLog).filter_by(action="auth.logout").count(), 1)
+
+    def test_login_failures_are_rate_limited_by_ip_and_identifier(self):
+        request = _make_request("POST", "/api/auth/login")
+        request.scope["client"] = ("198.51.100.12", 45678)
+        for _ in range(auth_router.LOGIN_FAILURE_LIMIT):
+            with self.assertRaises(HTTPException) as invalid:
+                auth_router.login(OAuth2PasswordRequestForm(username="guess@example.com", password="IncorrectPass123"), self.session, request)
+            self.assertEqual(invalid.exception.status_code, 401)
+        with self.assertRaises(HTTPException) as throttled:
+            auth_router.login(OAuth2PasswordRequestForm(username="guess@example.com", password="IncorrectPass123"), self.session, request)
+        self.assertEqual(throttled.exception.status_code, 429)
+        self.assertIn("Retry-After", throttled.exception.headers)
 
     def test_order_creation_ignores_client_prices_and_customer_ids_and_blocks_order_idor(self):
         owner = models.User(

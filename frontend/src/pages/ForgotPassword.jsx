@@ -49,7 +49,7 @@ const ForgotPassword = () => {
         ) : (
           <form className="auth-form email-flow-form" onSubmit={handleReset}>
             <div className="form-group"><label htmlFor="reset-code">Six-digit code</label><input id="reset-code" className="otp-input" type="text" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} /></div>
-            <div className="form-group"><label htmlFor="new-password">New password</label><input id="new-password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="At least 8 characters" /></div>
+            <div className="form-group"><label htmlFor="new-password">New password</label><input id="new-password" type="password" autoComplete="new-password" required minLength={12} maxLength={72} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="At least 12 characters" /></div>
             <button type="submit" disabled={loading || code.length !== 6} className="btn-auth-submit"><span>{loading ? 'Updating password…' : 'Update password'}</span>{loading ? <LoaderCircle size={18} className="social-auth-spinner" /> : <CheckCircle size={18} />}</button>
           </form>
         )}

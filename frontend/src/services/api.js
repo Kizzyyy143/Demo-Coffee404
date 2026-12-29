@@ -9,6 +9,8 @@ const api = axios.create({
   },
 });
 
+let refreshRequest = null;
+
 // Interceptor to attach JWT token
 api.interceptors.request.use(
   (config) => {
@@ -24,16 +26,46 @@ api.interceptors.request.use(
 // Interceptor to handle unauthorized / token expiry
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response && error.response.status === 401) {
+  async (error) => {
+    const original = error.config;
+    const url = original?.url || '';
+    const isLoginRequest = /\/auth\/(login|admin\/login|superadmin\/login|staff\/login|google|apple|refresh|logout)(?:$|\?)/.test(url);
+    if (error.response?.status !== 401 || !original || original._retried || isLoginRequest) {
+      return Promise.reject(error);
+    }
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (!refreshToken) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+      return Promise.reject(error);
     }
-    return Promise.reject(error);
+    original._retried = true;
+    try {
+      if (!refreshRequest) {
+        refreshRequest = axios.post(`${API_BASE_URL}/auth/refresh`, { refresh_token: refreshToken }, {
+          headers: { 'Content-Type': 'application/json' },
+        }).then(({ data }) => {
+          localStorage.setItem('token', data.access_token);
+          localStorage.setItem('refresh_token', data.refresh_token);
+          window.dispatchEvent(new CustomEvent('coffeeweb:token-updated', { detail: data.access_token }));
+          return data.access_token;
+        }).finally(() => { refreshRequest = null; });
+      }
+      const newToken = await refreshRequest;
+      original.headers = original.headers || {};
+      original.headers.Authorization = `Bearer ${newToken}`;
+      return api(original);
+    } catch (refreshError) {
+      localStorage.removeItem('token');
+      localStorage.removeItem('refresh_token');
+      localStorage.removeItem('user');
+      return Promise.reject(refreshError);
+    }
   }
 );
 
 export const authAPI = {
+  logout: async (refreshToken) => (await api.post('/auth/logout', { refresh_token: refreshToken })).data,
   login: async (username, password) => {
     const formData = new URLSearchParams();
     formData.append('username', username);
@@ -168,6 +200,7 @@ export const ordersAPI = {
     const res = await api.post('/orders/', data);
     return res.data;
   },
+  quotePOS: async (data) => (await api.post('/orders/pos/quote', data)).data,
   updateStatus: async (id, statusData) => {
     const res = await api.put(`/orders/${id}`, statusData);
     return res.data;
@@ -216,6 +249,8 @@ export const employeesAPI = {
 export const adminAPI = {
   getStaff: async () => (await api.get('/admin/staff')).data,
   getSettings: async () => (await api.get('/admin/settings')).data,
+  updateHeroImage: async (imageUrl) => (await api.put('/admin/settings/hero-image', { image_url: imageUrl })).data,
+  updateApproachImage: async (imageUrl) => (await api.put('/admin/settings/approach-image', { image_url: imageUrl })).data,
   getPermissions: async () => (await api.get('/admin/permissions')).data,
   createStaff: async (data) => (await api.post('/admin/staff', data)).data,
   updateStaff: async (id, data) => (await api.put(`/admin/staff/${id}`, data)).data,
@@ -227,6 +262,10 @@ export const adminAPI = {
   createAdmin: async (data) => (await api.post('/admin/admins', data)).data,
   updateAdmin: async (id, data) => (await api.put(`/admin/admins/${id}`, data)).data,
   resetAdminPassword: async (id, data) => (await api.post(`/admin/admins/${id}/reset-password`, data)).data,
+};
+
+export const siteAPI = {
+  getPublicSettings: async () => (await api.get('/admin/public-settings')).data,
 };
 
 export const inventoryAPI = {
@@ -246,6 +285,11 @@ export const inventoryAPI = {
     const res = await api.delete(`/inventory/${id}`);
     return res.data;
   },
+  getMovements: async (limit = 200) => (await api.get('/inventory/movements', { params: { limit } })).data,
+  getAlerts: async () => (await api.get('/inventory/alerts')).data,
+  createMovement: async (id, payload) => (await api.post(`/inventory/${id}/movements`, payload)).data,
+  getRecipe: async (productId) => (await api.get(`/inventory/recipes/${productId}`)).data,
+  updateRecipe: async (productId, ingredients) => (await api.put(`/inventory/recipes/${productId}`, { ingredients })).data,
 };
 
 export const paymentsAPI = {
@@ -265,20 +309,27 @@ export const paymentsAPI = {
   reverse: async (id, reason) => (await api.post(`/payments/${id}/reverse`, { reason })).data,
 };
 
+export const expensesAPI = {
+  getAll: async (dates = {}) => (await api.get('/expenses/', { params: dates })).data,
+  create: async (payload) => (await api.post('/expenses/', payload)).data,
+};
+
 export const reportsAPI = {
-  getDashboard: async (period = 'all') => {
-    const res = await api.get('/reports/dashboard', { params: { period } });
+  getDashboard: async (period = 'all', dates = {}) => {
+    const res = await api.get('/reports/dashboard', { params: { period, ...dates } });
     return res.data;
   },
-  getTopProducts: async (period = 'all') => {
-    const res = await api.get('/reports/top-products', { params: { period } });
+  getTopProducts: async (period = 'all', dates = {}) => {
+    const res = await api.get('/reports/top-products', { params: { period, ...dates } });
     return res.data;
   },
-  getSalesSummary: async (period = 'all') => {
-    const res = await api.get('/reports/sales-summary', { params: { period } });
+  getProductPerformance: async (period = 'all', dates = {}) => (await api.get('/reports/product-performance', { params: { period, ...dates } })).data,
+  getSalesSummary: async (period = 'all', dates = {}) => {
+    const res = await api.get('/reports/sales-summary', { params: { period, ...dates } });
     return res.data;
   },
-  getFinancials: async (period = 'all') => (await api.get('/reports/financials', { params: { period } })).data,
+  getFinancials: async (period = 'all', dates = {}) => (await api.get('/reports/financials', { params: { period, ...dates } })).data,
+  exportExcel: async (period = 'all', dates = {}) => (await api.get('/reports/export.xlsx', { params: { period, ...dates }, responseType: 'blob' })).data,
 };
 
 export default api;

@@ -46,7 +46,7 @@ const CustomerAccount = ({ section = 'profile' }) => {
           <button className="btn-auth-submit" disabled={loading} type="submit"><span>{loading ? 'Saving…' : 'Save profile'}</span><Save size={17} /></button>
         </form></section>
       ) : (
-        <section className="account-card"><h2>Order history</h2>{error && <p className="auth-error-banner" role="alert">{error}</p>}{orders.length ? <div className="account-order-list">{orders.map((order) => <article key={order.id} className="account-order-row"><div><strong>{order.order_number}</strong><span>{new Date(order.created_at).toLocaleString()}</span></div><div><span className="account-order-status">{order.status}</span><strong>{formatUSD(order.total_amount)}</strong></div></article>)}</div> : !error ? <div className="account-empty"><Coffee size={25} /><p>You haven’t placed any orders yet.</p><Link to="/menu">Browse the menu</Link></div> : null}</section>
+        <section className="account-card"><h2>Order history</h2>{error && <p className="auth-error-banner" role="alert">{error}</p>}{orders.length ? <div className="account-order-list">{orders.map((order) => <article key={order.id} className="account-order-row"><div><strong>{order.order_number}</strong><span>{new Date(order.created_at).toLocaleString('en-US')}</span></div><div><span className="account-order-status">{order.status}</span><strong>{formatUSD(order.total_amount)}</strong></div></article>)}</div> : !error ? <div className="account-empty"><Coffee size={25} /><p>You haven’t placed any orders yet.</p><Link to="/menu">Browse the menu</Link></div> : null}</section>
       )}
     </main>
   );

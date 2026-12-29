@@ -42,6 +42,29 @@ class User(Base):
         return [assignment.permission.key for assignment in self.user_permissions]
 
 
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    refresh_token_hash = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    user_agent = Column(String(255), nullable=True)
+
+
+class LoginThrottle(Base):
+    __tablename__ = "login_throttles"
+
+    key = Column(String(64), primary_key=True)
+    failures = Column(Integer, nullable=False, default=0)
+    window_started_at = Column(DateTime, nullable=False)
+    blocked_until = Column(DateTime, nullable=True, index=True)
+
+
 class Role(Base):
     __tablename__ = "roles"
 
@@ -99,6 +122,15 @@ class SuperAdminBootstrap(Base):
     key = Column(String(40), primary_key=True, default="initial-super-admin")
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True)
     completed_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+
+    key = Column(String(80), primary_key=True)
+    value = Column(Text, nullable=True)
+    updated_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow, nullable=False)
 
 class Category(Base):
     __tablename__ = "categories"
@@ -163,6 +195,54 @@ class Inventory(Base):
     cost_per_unit = Column(Float, default=0.0)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
+    movements = relationship("InventoryMovement", back_populates="inventory")
+    recipes = relationship("RecipeIngredient", back_populates="inventory")
+
+class InventoryMovement(Base):
+    __tablename__ = "inventory_movements"
+    __table_args__ = (UniqueConstraint("idempotency_key", name="uq_inventory_movement_idempotency"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    inventory_id = Column(Integer, ForeignKey("inventory.id"), nullable=False, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"), nullable=True, index=True)
+    order_item_id = Column(Integer, ForeignKey("order_items.id"), nullable=True, index=True)
+    reversal_of_id = Column(Integer, ForeignKey("inventory_movements.id"), nullable=True, index=True)
+    movement_type = Column(String(30), nullable=False)
+    quantity = Column(Float, nullable=False)  # signed stock delta
+    quantity_before = Column(Float, nullable=False)
+    quantity_after = Column(Float, nullable=False)
+    unit_cost = Column(Float, nullable=False, default=0.0)
+    idempotency_key = Column(String(180), nullable=True)
+    actor_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    actor_role = Column(String(20), nullable=True)
+    reason = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+
+    inventory = relationship("Inventory", back_populates="movements")
+
+class RecipeIngredient(Base):
+    __tablename__ = "recipe_ingredients"
+    __table_args__ = (UniqueConstraint("product_id", "inventory_id", name="uq_recipe_product_inventory"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    inventory_id = Column(Integer, ForeignKey("inventory.id", ondelete="RESTRICT"), nullable=False, index=True)
+    quantity_required = Column(Float, nullable=False)
+    product = relationship("Product")
+    inventory = relationship("Inventory", back_populates="recipes")
+
+class ExternalExpense(Base):
+    __tablename__ = "external_expenses"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(160), nullable=False)
+    category = Column(String(60), nullable=False, default="Other")
+    amount = Column(Float, nullable=False)
+    payment_method = Column(String(40), nullable=False, default="Cash")
+    notes = Column(Text, nullable=True)
+    actor_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    actor_role = Column(String(20), nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False, index=True)
+
 class Order(Base):
     __tablename__ = "orders"
 
@@ -174,6 +254,11 @@ class Order(Base):
     total_amount = Column(Float, default=0.0)
     discount_code = Column(String(40), nullable=True)
     discount_amount = Column(Float, default=0.0, nullable=False)
+    subtotal_amount = Column(Float, default=0.0, nullable=False, server_default="0")
+    tax_amount = Column(Float, default=0.0, nullable=False, server_default="0")
+    service_charge_amount = Column(Float, default=0.0, nullable=False, server_default="0")
+    delivery_fee = Column(Float, default=0.0, nullable=False, server_default="0")
+    sales_channel = Column(String(20), default="storefront", nullable=False, server_default="storefront")
     financial_revision = Column(Integer, default=0, nullable=False, server_default="0")
     status = Column(String(30), default="Pending")      # Pending, Preparing, Ready, Completed, Cancelled
     payment_status = Column(String(30), default="Unpaid") # Unpaid, Paid, Refunded

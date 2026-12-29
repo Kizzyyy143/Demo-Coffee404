@@ -314,7 +314,7 @@ const StaffManagement = ({ permissionsOnly = false }) => {
                 {activity.entries.length
                   ? activity.entries.map((entry) => (
                     <p key={entry.id}>
-                      <strong>{entry.action}</strong> · {entry.target_type} {entry.target_id || ''} · {new Date(entry.created_at).toLocaleString()}
+                      <strong>{entry.action}</strong> · {entry.target_type} {entry.target_id || ''} · {new Date(entry.created_at).toLocaleString('en-US')}
                     </p>
                   ))
                   : <p>No recorded staff activity yet.</p>}

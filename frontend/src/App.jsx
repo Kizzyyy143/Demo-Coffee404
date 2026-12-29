@@ -26,6 +26,7 @@ import Dashboard from './pages/admin/Dashboard';
 import AdminProducts from './pages/admin/Products';
 import AdminCategories from './pages/admin/Categories';
 import AdminOrders from './pages/admin/Orders';
+import POS from './pages/admin/POS';
 import AdminCustomers from './pages/admin/Customers';
 import AdminEmployees from './pages/admin/Employees';
 import AdminInventory from './pages/admin/Inventory';
@@ -98,6 +99,7 @@ const WorkspaceLayout = ({ mode }) => {
 
   const routePermissions = {
     '/staff/orders': 'manage_orders',
+    '/staff/pos': 'manage_orders',
     '/staff/payments': 'manage_orders',
     '/staff/products': 'manage_products',
     '/staff/inventory': 'manage_inventory',
@@ -150,6 +152,7 @@ function App() {
         <Route path="products" element={<AdminProducts />} />
         <Route path="categories" element={<AdminCategories />} />
         <Route path="orders" element={<AdminOrders />} />
+        <Route path="pos" element={<POS />} />
         <Route path="customers" element={<AdminCustomers />} />
         <Route path="inventory" element={<AdminInventory />} />
         <Route path="payments" element={<AdminPayments />} />
@@ -167,6 +170,7 @@ function App() {
         <Route path="products" element={<AdminProducts />} />
         <Route path="categories" element={<AdminCategories />} />
         <Route path="orders" element={<AdminOrders />} />
+        <Route path="pos" element={<POS />} />
         <Route path="customers" element={<AdminCustomers />} />
         <Route path="employees" element={<AdminEmployees />} />
         <Route path="inventory" element={<AdminInventory />} />
@@ -181,6 +185,7 @@ function App() {
         <Route index element={<Navigate to="dashboard" replace />} />
         <Route path="dashboard" element={<StaffDashboard />} />
         <Route path="orders" element={<AdminOrders />} />
+        <Route path="pos" element={<POS />} />
         <Route path="payments" element={<AdminPayments />} />
         <Route path="products" element={<AdminProducts />} />
         <Route path="inventory" element={<AdminInventory />} />

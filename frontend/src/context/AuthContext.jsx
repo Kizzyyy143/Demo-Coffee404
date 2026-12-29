@@ -16,16 +16,59 @@ export const AuthProvider = ({ children }) => {
   });
   const [token, setToken] = useState(() => localStorage.getItem('token'));
   const [loading, setLoading] = useState(false);
+  const [authReady, setAuthReady] = useState(() => !localStorage.getItem('token'));
 
-  const login = async (username, password) => {
+  useEffect(() => {
+    if (!token) {
+      setAuthReady(true);
+      return undefined;
+    }
+    let cancelled = false;
+    setAuthReady(false);
+    authAPI.getMe().then((freshUser) => {
+      if (cancelled) return;
+      const userData = {
+        id: freshUser.id,
+        username: freshUser.username,
+        role: freshUser.role,
+        email: freshUser.email,
+        full_name: freshUser.full_name,
+        phone: freshUser.phone,
+        profile_picture_url: freshUser.profile_picture_url,
+        email_verified: freshUser.email_verified,
+        is_active: freshUser.is_active,
+        permissions: freshUser.permissions || [],
+        must_change_password: !!freshUser.must_change_password,
+      };
+      localStorage.setItem('user', JSON.stringify(userData));
+      setUser(userData);
+    }).catch(() => {
+      if (cancelled) return;
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+      setToken(null);
+      setUser(null);
+    }).finally(() => { if (!cancelled) setAuthReady(true); });
+    return () => { cancelled = true; };
+  }, [token]);
+
+  const performPasswordLogin = async (loginFn, username, password) => {
     setLoading(true);
     try {
-      const data = await authAPI.login(username, password);
+      const data = await loginFn(username, password);
       localStorage.setItem('token', data.access_token);
       const userData = {
         id: data.user_id,
         username: data.username,
         role: data.role,
+        email: data.email,
+        full_name: data.full_name,
+        phone: data.phone,
+        profile_picture_url: data.profile_picture_url,
+        email_verified: data.email_verified,
+        is_active: data.is_active,
+        permissions: data.permissions || [],
+        must_change_password: !!data.must_change_password,
       };
       localStorage.setItem('user', JSON.stringify(userData));
       setToken(data.access_token);
@@ -38,6 +81,11 @@ export const AuthProvider = ({ children }) => {
       setLoading(false);
     }
   };
+
+  const login = (username, password) => performPasswordLogin(authAPI.login, username, password);
+  const adminLogin = (username, password) => performPasswordLogin(authAPI.adminLogin, username, password);
+  const superAdminLogin = (username, password) => performPasswordLogin(authAPI.superAdminLogin, username, password);
+  const staffLogin = (username, password) => performPasswordLogin(authAPI.staffLogin, username, password);
 
   const register = async (userData) => {
     setLoading(true);
@@ -52,11 +100,61 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const socialLogin = async (provider, idToken, fullName = '') => {
+  const runEmailAction = async (action) => {
     setLoading(true);
     try {
-      const data = await authAPI.socialLogin(provider, idToken, fullName);
-      const userData = { id: data.user_id, username: data.username, role: data.role };
+      return { success: true, data: await action() };
+    } catch (err) {
+      return { success: false, error: err.response?.data?.detail || 'We could not complete that request. Please try again.' };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyEmail = (email, code) => runEmailAction(() => authAPI.verifyEmail(email, code));
+  const resendVerification = (email) => runEmailAction(() => authAPI.resendVerification(email));
+  const requestPasswordReset = (email) => runEmailAction(() => authAPI.requestPasswordReset(email));
+  const confirmPasswordReset = (email, code, newPassword) => (
+    runEmailAction(() => authAPI.confirmPasswordReset(email, code, newPassword))
+  );
+  const acceptStaffInvite = (inviteToken, password) => (
+    runEmailAction(() => authAPI.acceptStaffInvite(inviteToken, password))
+  );
+  const updateProfile = (profile) => runEmailAction(async () => {
+    const freshUser = await authAPI.updateProfile(profile);
+    const updatedUser = { ...user, ...freshUser, permissions: freshUser.permissions || user?.permissions || [] };
+    localStorage.setItem('user', JSON.stringify(updatedUser));
+    setUser(updatedUser);
+    return updatedUser;
+  });
+
+  const changePassword = (currentPassword, newPassword, confirmPassword) => runEmailAction(async () => {
+    const data = await authAPI.changePassword(currentPassword, newPassword, confirmPassword);
+    const updatedUser = user ? { ...user, must_change_password: false } : null;
+    if (updatedUser) {
+      localStorage.setItem('user', JSON.stringify(updatedUser));
+      setUser(updatedUser);
+    }
+    return { ...data, user: updatedUser };
+  });
+
+  const socialLogin = async (provider, idToken) => {
+    setLoading(true);
+    try {
+      const data = await authAPI.socialLogin(provider, idToken);
+      const userData = {
+        id: data.user_id,
+        username: data.username,
+        role: data.role,
+        email: data.email,
+        full_name: data.full_name,
+        phone: data.phone,
+        profile_picture_url: data.profile_picture_url,
+        email_verified: data.email_verified,
+        is_active: data.is_active,
+        permissions: data.permissions || [],
+        must_change_password: !!data.must_change_password,
+      };
       localStorage.setItem('token', data.access_token);
       localStorage.setItem('user', JSON.stringify(userData));
       setToken(data.access_token);
@@ -76,20 +174,37 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
   };
 
-  const isAdmin = user?.role === 'admin';
-  const isCashier = user?.role === 'cashier' || user?.role === 'employee';
+  const isAdmin = user?.role === 'ADMIN';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const hasAdminAccess = isAdmin || isSuperAdmin;
+  const isStaff = user?.role === 'STAFF';
+  const isCustomer = user?.role === 'CUSTOMER';
 
   return (
     <AuthContext.Provider
       value={{
         user,
         token,
+        authReady,
         loading,
         isAuthenticated: !!token,
         isAdmin,
-        isCashier,
+        isSuperAdmin,
+        hasAdminAccess,
+        isStaff,
+        isCustomer,
         login,
+        adminLogin,
+        superAdminLogin,
+        staffLogin,
         register,
+        verifyEmail,
+        resendVerification,
+        requestPasswordReset,
+        confirmPasswordReset,
+        acceptStaffInvite,
+        changePassword,
+        updateProfile,
         socialLogin,
         logout,
       }}

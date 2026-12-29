@@ -43,12 +43,57 @@ export const authAPI = {
     });
     return res.data;
   },
+  adminLogin: async (username, password) => {
+    const formData = new URLSearchParams();
+    formData.append('username', username);
+    formData.append('password', password);
+    const res = await api.post('/auth/admin/login', formData, {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    return res.data;
+  },
+  superAdminLogin: async (username, password) => {
+    const formData = new URLSearchParams();
+    formData.append('username', username);
+    formData.append('password', password);
+    const res = await api.post('/auth/superadmin/login', formData, {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    return res.data;
+  },
+  staffLogin: async (username, password) => {
+    const formData = new URLSearchParams();
+    formData.append('username', username);
+    formData.append('password', password);
+    const res = await api.post('/auth/staff/login', formData, {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    return res.data;
+  },
   register: async (userData) => {
     const res = await api.post('/auth/register', userData);
     return res.data;
   },
-  socialLogin: async (provider, idToken, fullName) => {
-    const res = await api.post(`/auth/${provider}`, { id_token: idToken, full_name: fullName || null });
+  verifyEmail: async (email, code) => (await api.post('/auth/verify-email', { email, code })).data,
+  resendVerification: async (email) => (await api.post('/auth/resend-verification', { email })).data,
+  requestPasswordReset: async (email) => (await api.post('/auth/password-reset/request', { email })).data,
+  confirmPasswordReset: async (email, code, newPassword) => (
+    await api.post('/auth/password-reset/confirm', { email, code, new_password: newPassword })
+  ).data,
+  updateProfile: async (profile) => (await api.put('/auth/me', profile)).data,
+  changePassword: async (currentPassword, newPassword, confirmPassword) => (
+    await api.post('/auth/change-password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+      confirm_password: confirmPassword,
+    })
+  ).data,
+  acceptStaffInvite: async (token, password) => (await api.post('/auth/accept-staff-invite', { token, password })).data,
+  socialLogin: async (provider, credential) => {
+    const request = provider === 'google'
+      ? api.post('/auth/google', { code: credential }, { headers: { 'X-Requested-With': 'XmlHttpRequest' } })
+      : api.post('/auth/apple', { id_token: credential });
+    const res = await request;
     return res.data;
   },
   getMe: async () => {
@@ -110,6 +155,7 @@ export const categoriesAPI = {
 };
 
 export const ordersAPI = {
+  getMine: async () => (await api.get('/orders/mine')).data,
   getAll: async () => {
     const res = await api.get('/orders/');
     return res.data;
@@ -126,10 +172,7 @@ export const ordersAPI = {
     const res = await api.put(`/orders/${id}`, statusData);
     return res.data;
   },
-  delete: async (id) => {
-    const res = await api.delete(`/orders/${id}`);
-    return res.data;
-  },
+  updateItems: async (id, data) => (await api.put(`/orders/${id}/items`, data)).data,
 };
 
 export const customersAPI = {
@@ -170,6 +213,22 @@ export const employeesAPI = {
   },
 };
 
+export const adminAPI = {
+  getStaff: async () => (await api.get('/admin/staff')).data,
+  getSettings: async () => (await api.get('/admin/settings')).data,
+  getPermissions: async () => (await api.get('/admin/permissions')).data,
+  createStaff: async (data) => (await api.post('/admin/staff', data)).data,
+  updateStaff: async (id, data) => (await api.put(`/admin/staff/${id}`, data)).data,
+  resetStaffAccess: async (id) => (await api.post(`/admin/staff/${id}/reset-access`)).data,
+  resetStaffPassword: async (id, data) => (await api.post(`/admin/staff/${id}/reset-password`, data)).data,
+  getAuditLogs: async () => (await api.get('/admin/audit-logs')).data,
+  getStaffActivity: async (id) => (await api.get(`/admin/staff/${id}/activity`)).data,
+  getAdmins: async () => (await api.get('/admin/admins')).data,
+  createAdmin: async (data) => (await api.post('/admin/admins', data)).data,
+  updateAdmin: async (id, data) => (await api.put(`/admin/admins/${id}`, data)).data,
+  resetAdminPassword: async (id, data) => (await api.post(`/admin/admins/${id}/reset-password`, data)).data,
+};
+
 export const inventoryAPI = {
   getAll: async () => {
     const res = await api.get('/inventory/');
@@ -202,10 +261,8 @@ export const paymentsAPI = {
     const res = await api.post('/payments/collect', data);
     return res.data;
   },
-  delete: async (id) => {
-    const res = await api.delete(`/payments/${id}`);
-    return res.data;
-  },
+  refund: async (id, reason) => (await api.post(`/payments/${id}/refund`, { reason })).data,
+  reverse: async (id, reason) => (await api.post(`/payments/${id}/reverse`, { reason })).data,
 };
 
 export const reportsAPI = {
@@ -221,6 +278,7 @@ export const reportsAPI = {
     const res = await api.get('/reports/sales-summary', { params: { period } });
     return res.data;
   },
+  getFinancials: async (period = 'all') => (await api.get('/reports/financials', { params: { period } })).data,
 };
 
 export default api;

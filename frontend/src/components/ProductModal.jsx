@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Plus, Minus, ShoppingBag, Coffee, Flame, Snowflake, Milk } from 'lucide-react';
+import { X, Plus, Minus, ShoppingBag } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import PercentSugar from './PercentSugar';
 import { formatUSD, formatKHR, DRINK_TYPES } from '../services/khmerUtils';
@@ -64,9 +64,7 @@ const ProductModal = ({ product, onClose }) => {
                 }}
               />
             ) : (
-              <div className="modal-placeholder">
-                <Coffee size={64} />
-              </div>
+              <div className="modal-placeholder" aria-label="Product image unavailable" />
             )}
           </div>
 
@@ -95,7 +93,7 @@ const ProductModal = ({ product, onClose }) => {
                     className={`btn-option-pill ${tempType === t.id ? 'active' : ''}`}
                     onClick={() => setTempType(t.id)}
                   >
-                    <span>{t.icon} {t.labelKm}</span>
+                    <span>{t.labelKm}</span>
                     <span className="text-xs opacity-75"> ({t.labelEn}{t.extraPrice ? ' +$0.50' : ''})</span>
                   </button>
                 ))}
@@ -160,7 +158,7 @@ const ProductModal = ({ product, onClose }) => {
                 className="btn-modal-add-km"
                 onClick={handleAddToCart}
               >
-                <ShoppingBag size={18} />
+                <ShoppingBag size={18} aria-hidden="true" />
                 <span>
                   ដាក់ក្នុងកន្ត្រក • {formatUSD(finalPrice)} ({formatKHR(finalPrice)})
                 </span>

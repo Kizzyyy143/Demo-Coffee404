@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2, Search, Coffee, X, ImagePlus, Upload, LoaderCircle } from 'lucide-react';
 import Header from '../../components/Header';
 import { productsAPI, categoriesAPI } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 
 const Products = () => {
+  const { isStaff } = useAuth();
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
   const [search, setSearch] = useState('');
@@ -21,6 +23,7 @@ const Products = () => {
     category_id: '',
     image_url: '',
     is_available: true,
+    reason: '',
   });
 
   const fetchData = async () => {
@@ -53,6 +56,7 @@ const Products = () => {
       category_id: categories[0]?.id || 1,
       image_url: '',
       is_available: true,
+      reason: '',
     });
     setFormError('');
     setShowModal(true);
@@ -67,6 +71,7 @@ const Products = () => {
       category_id: prod.category_id || (categories[0]?.id || 1),
       image_url: prod.image_url || '',
       is_available: prod.is_available ?? true,
+      reason: '',
     });
     setFormError('');
     setShowModal(true);
@@ -131,6 +136,11 @@ const Products = () => {
         price: parsedPrice,
         category_id: parsedCategory,
       };
+      const priceChanged = editingProduct && Number(parsedPrice.toFixed(2)) !== Number(Number(editingProduct.price).toFixed(2));
+      if (priceChanged && formData.reason.trim().length < 3) {
+        setFormError('Add a reason for changing the product price.');
+        return;
+      }
 
       if (editingProduct) {
         await productsAPI.update(editingProduct.id, payload);
@@ -167,9 +177,9 @@ const Products = () => {
             />
           </div>
 
-          <button className="btn-primary" onClick={handleOpenAdd}>
+          {!isStaff && <button className="btn-primary" onClick={handleOpenAdd}>
             <Plus size={18} /> Add New Product
-          </button>
+          </button>}
         </div>
 
         {pageError && <div className="product-page-error" role="alert">{pageError}<button type="button" onClick={fetchData}>Retry</button></div>}
@@ -270,6 +280,7 @@ const Products = () => {
                     min="0.01"
                     step="0.01"
                     required
+                    disabled={isStaff}
                     value={formData.price}
                     onChange={(e) => setFormData({ ...formData, price: e.target.value })}
                   />
@@ -289,6 +300,11 @@ const Products = () => {
                   </select>
                 </div>
               </div>
+
+              {editingProduct && Number(Number(formData.price).toFixed(2)) !== Number(Number(editingProduct.price).toFixed(2)) && !isStaff && <div className="form-group">
+                <label htmlFor="product-price-reason">Reason for price change *</label>
+                <textarea id="product-price-reason" rows={2} minLength={3} maxLength={500} required value={formData.reason} onChange={(event) => setFormData({ ...formData, reason: event.target.value })} />
+              </div>}
 
               <div className="form-group">
                 <label htmlFor="product-description">Description</label>

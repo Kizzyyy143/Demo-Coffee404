@@ -65,7 +65,7 @@ const Categories = () => {
       <Header title="Category Management" />
 
       <div className="admin-body">
-        <div className="admin-toolbar">
+        <div className="admin-toolbar categories-toolbar">
           <p className="text-muted">Group your beverages and pastries into organized categories</p>
           <button className="btn-primary" onClick={handleOpenAdd}>
             <Plus size={18} /> Add Category

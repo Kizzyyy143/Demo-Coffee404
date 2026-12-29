@@ -1,0 +1,28 @@
+# Local environment files and provider credentials
+**/.env
+**/.env.*
+!**/.env.example
+**/client_secret*.json
+**/credentials*.json
+**/*service-account*.json
+**/*.secret
+**/*.credentials
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local runtimes and generated files
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.py[cod]
+**/node_modules/
+**/dist/
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/coverage/
+*.coverage
+*.log

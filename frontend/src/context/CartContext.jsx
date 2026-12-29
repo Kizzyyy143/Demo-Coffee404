@@ -38,7 +38,8 @@ export const CartProvider = ({ children }) => {
         (item) =>
           item.id === product.id &&
           item.size === (options.size || 'Medium') &&
-          item.sugar === (options.sugar || '100%')
+          item.sugar === (options.sugar || '100%') &&
+          item.tempType === (options.tempType || 'Iced')
       );
 
       if (existingIndex > -1) {
@@ -57,6 +58,7 @@ export const CartProvider = ({ children }) => {
           quantity,
           size: options.size || 'Medium',
           sugar: options.sugar || '100%',
+          tempType: options.tempType || 'Iced',
         },
       ];
     });

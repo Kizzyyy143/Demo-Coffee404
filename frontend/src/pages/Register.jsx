@@ -30,9 +30,11 @@ const Register = () => {
 
   useEffect(() => {
     if (!success) return undefined;
-    const redirectTimer = window.setTimeout(() => navigate('/login', { replace: true }), 1800);
+    const redirectTimer = window.setTimeout(() => {
+      navigate(`/verify-email?email=${encodeURIComponent(formData.email.trim().toLowerCase())}`, { replace: true });
+    }, 900);
     return () => window.clearTimeout(redirectTimer);
-  }, [success, navigate]);
+  }, [success, navigate, formData.email]);
 
   const handleChange = (event) => {
     const { name, value } = event.target;
@@ -66,17 +68,15 @@ const Register = () => {
     else setError(formatError(result.error));
   };
 
-  const handleSocialIdentity = async (provider, idToken, fullName) => {
+  const handleSocialIdentity = async (provider, idToken) => {
     if (loading) return;
     setError('');
-    const result = await socialLogin(provider, idToken, fullName);
+    const result = await socialLogin(provider, idToken);
     if (!result.success) {
       setError(formatError(result.error));
       return;
     }
-    const destination = result.user.role === 'admin'
-      ? '/admin'
-      : ['cashier', 'employee'].includes(result.user.role) ? '/admin/payments' : '/menu';
+    const destination = result.user.role === 'SUPER_ADMIN' ? '/superadmin/dashboard' : result.user.role === 'ADMIN' ? '/admin/dashboard' : result.user.role === 'STAFF' ? '/staff/dashboard' : '/menu';
     navigate(destination, { replace: true });
   };
 
@@ -122,7 +122,7 @@ const Register = () => {
             <label htmlFor="register-password">Password *</label>
             <div className="input-with-icon">
               <Lock size={18} className="input-icon" aria-hidden="true" />
-              <input id="register-password" type={showPassword ? 'text' : 'password'} name="password" autoComplete="new-password" required minLength={8} placeholder="At least 8 characters" value={formData.password} onChange={handleChange} disabled={success} />
+              <input id="register-password" type={showPassword ? 'text' : 'password'} name="password" autoComplete="new-password" required minLength={8} maxLength={72} placeholder="At least 8 characters" value={formData.password} onChange={handleChange} disabled={success} />
               <button type="button" className="password-toggle" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
             <span className="register-field-hint">Use at least 8 characters.</span>

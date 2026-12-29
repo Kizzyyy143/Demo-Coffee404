@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
 from datetime import datetime
 
@@ -9,6 +9,14 @@ class Token(BaseModel):
     user_id: int
     username: str
     role: str
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    profile_picture_url: Optional[str] = None
+    email_verified: bool = True
+    is_active: bool = True
+    permissions: List[str] = []
+    must_change_password: bool = False
 
 class TokenData(BaseModel):
     username: Optional[str] = None
@@ -19,11 +27,31 @@ class UserBase(BaseModel):
     username: str
     email: EmailStr
     full_name: Optional[str] = None
-    role: Optional[str] = "customer"
+    role: Optional[str] = "CUSTOMER"
     phone: Optional[str] = None
 
-class UserCreate(UserBase):
-    password: str
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=72)
+    full_name: Optional[str] = Field(default=None, max_length=100)
+    phone: Optional[str] = Field(default=None, max_length=30)
+
+class ProfileUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    phone: Optional[str] = Field(default=None, max_length=30)
+
+class EmailOtpRequest(BaseModel):
+    email: EmailStr
+
+class EmailOtpVerify(EmailOtpRequest):
+    code: str = Field(pattern=r"^\d{6}$")
+
+class PasswordResetConfirm(EmailOtpVerify):
+    new_password: str = Field(min_length=8, max_length=72)
+
+class AuthMessage(BaseModel):
+    message: str
 
 class UserLogin(BaseModel):
     username: str
@@ -31,14 +59,104 @@ class UserLogin(BaseModel):
 
 class SocialLoginRequest(BaseModel):
     id_token: str
-    full_name: Optional[str] = None
+
+class GoogleCodeExchangeRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=2048)
 
 class UserResponse(UserBase):
     id: int
+    profile_picture_url: Optional[str] = None
     created_at: datetime
+    email_verified: bool = True
+    is_active: bool = True
+    permissions: List[str] = []
+    must_change_password: bool = False
 
     class Config:
         from_attributes = True
+
+class StaffCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=72)
+    confirm_password: str = Field(min_length=12, max_length=72)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    permissions: List[str] = []
+    is_active: bool = True
+
+class AdminCreate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=100)
+    email: EmailStr
+    password: str = Field(min_length=12, max_length=72)
+    confirm_password: str = Field(min_length=12, max_length=72)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    is_active: bool = True
+
+class AdminUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(default=None, max_length=30)
+    is_active: Optional[bool] = None
+
+class StaffUpdate(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    email: Optional[EmailStr] = None
+    phone: Optional[str] = Field(default=None, max_length=30)
+    is_active: Optional[bool] = None
+    permissions: Optional[List[str]] = None
+
+class StaffResponse(BaseModel):
+    id: int
+    username: str
+    email: EmailStr
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    role: str
+    is_active: bool
+    email_verified: bool
+    must_change_password: bool = False
+    permissions: List[str] = []
+    created_at: datetime
+
+class StaffInviteAccept(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+    password: str = Field(min_length=8, max_length=72)
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=72)
+    new_password: str = Field(min_length=12, max_length=72)
+    confirm_password: str = Field(min_length=12, max_length=72)
+
+class StaffPasswordReset(BaseModel):
+    password: str = Field(min_length=12, max_length=72)
+    confirm_password: str = Field(min_length=12, max_length=72)
+
+class PermissionResponse(BaseModel):
+    key: str
+    label: str
+    description: Optional[str] = None
+
+class AuditLogResponse(BaseModel):
+    id: int
+    actor_user_id: Optional[int] = None
+    actor_username: Optional[str] = None
+    actor_role: Optional[str] = None
+    action: str
+    target_type: str
+    target_id: Optional[str] = None
+    order_id: Optional[int] = None
+    transaction_id: Optional[str] = None
+    amount: Optional[float] = None
+    reason: Optional[str] = None
+    details: Optional[str] = None
+    created_at: datetime
+
+class SystemSettingsResponse(BaseModel):
+    app_environment: str
+    google_oauth_enabled: bool
+    email_delivery_enabled: bool
+    role_names: List[str]
+    staff_permissions: List[str]
 
 # Category Schemas
 class CategoryBase(BaseModel):
@@ -65,7 +183,7 @@ class ProductBase(BaseModel):
     is_available: Optional[bool] = True
 
 class ProductCreate(ProductBase):
-    pass
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 class ProductResponse(ProductBase):
     id: int
@@ -132,10 +250,11 @@ class InventoryResponse(InventoryBase):
 
 # Order Schemas
 class OrderItemCreate(BaseModel):
-    product_id: int
-    product_name: str
-    quantity: int
-    unit_price: float
+    product_id: int = Field(gt=0)
+    quantity: int = Field(ge=1, le=100)
+    size: str = Field(default="Medium", pattern="^(Small|Medium|Large)$")
+    sugar: str = Field(default="100%", pattern=r"^(?:0|[1-9]\d?|1[0-4]\d|150)%$")
+    beverage_type: str = Field(default="iced", pattern="^(iced|hot|frappe)$")
 
 class OrderItemResponse(BaseModel):
     id: int
@@ -149,8 +268,8 @@ class OrderItemResponse(BaseModel):
         from_attributes = True
 
 class OrderCreate(BaseModel):
-    customer_id: Optional[int] = None
     customer_name: str
+    payment_method: Optional[str] = "Cash"
     notes: Optional[str] = None
     discount_code: Optional[str] = None
     items: List[OrderItemCreate]
@@ -158,6 +277,12 @@ class OrderCreate(BaseModel):
 class OrderUpdate(BaseModel):
     status: Optional[str] = None
     payment_status: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+class OrderItemsUpdate(BaseModel):
+    items: List[OrderItemCreate] = Field(min_length=1, max_length=100)
+    discount_code: Optional[str] = Field(default=None, max_length=40)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 class OrderResponse(BaseModel):
     id: int
@@ -165,6 +290,8 @@ class OrderResponse(BaseModel):
     customer_id: Optional[int] = None
     customer_name: str
     total_amount: float
+    discount_code: Optional[str] = None
+    discount_amount: float = 0
     status: str
     payment_status: str
     notes: Optional[str] = None
@@ -183,14 +310,32 @@ class PaymentBase(BaseModel):
     transaction_id: Optional[str] = None
 
 class PaymentCreate(PaymentBase):
-    pass
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 class PaymentCollect(BaseModel):
     order_id: int
     payment_method: str = "Cash"
 
-class PaymentResponse(PaymentBase):
+class PaymentRefund(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    amount: Optional[float] = Field(default=None, gt=0)
+
+class PaymentReversal(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
+    amount: Optional[float] = Field(default=None, gt=0)
+
+class PaymentResponse(BaseModel):
     id: int
+    order_id: int
+    amount: float
+    payment_method: str
+    status: str
+    transaction_id: Optional[str] = None
+    entry_type: str = "PAYMENT"
+    original_payment_id: Optional[int] = None
+    actor_user_id: Optional[int] = None
+    actor_role: Optional[str] = None
+    reason: Optional[str] = None
     created_at: datetime
 
     class Config:

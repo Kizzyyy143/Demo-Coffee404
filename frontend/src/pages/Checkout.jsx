@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { CheckCircle2, CreditCard, Banknote, QrCode, ArrowLeft, Coffee, X, ArrowRight, AlertCircle, Printer, Clock3 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
-import { ordersAPI, paymentsAPI } from '../services/api';
+import { ordersAPI } from '../services/api';
 import { formatUSD, formatKHR } from '../services/khmerUtils';
 import Discount from '../components/Discount';
 
@@ -50,29 +50,20 @@ const Checkout = () => {
     try {
       const orderPayload = {
         customer_name: formData.name.trim(),
+        payment_method: formData.paymentMethod,
         notes: `Email: ${formData.email.trim() || 'Not provided'} | Phone: ${formData.phone.trim()} | District: ${formData.district} | Address: ${formData.address.trim() || 'Pickup'} | Payment: ${formData.paymentMethod} | Customer notes: ${formData.notes.trim() || 'None'} | Delivery fee: ${deliveryFee.toFixed(2)} | Promo: ${activePromo?.code || 'None'}`,
         discount_code: activePromo?.code || null,
         items: cartItems.map((item) => ({
           product_id: item.id,
-          product_name: `${item.name} (${item.size || 'Medium'}, ${item.sugar || '100%'} sugar${item.tempType ? `, ${item.tempType}` : ''})`,
           quantity: item.quantity,
-          unit_price: item.price,
+          size: item.size || 'Medium',
+          sugar: item.sugar || '100%',
+          beverage_type: item.tempType?.toLowerCase().includes('frappe') ? 'frappe' : item.tempType?.toLowerCase().includes('hot') ? 'hot' : 'iced',
         })),
       };
 
       const orderResult = await ordersAPI.create(orderPayload);
-      try {
-        await paymentsAPI.create({
-          order_id: orderResult.id,
-          amount: orderTotal,
-          payment_method: formData.paymentMethod,
-          status: 'Pending',
-        });
-      } catch (paymentError) {
-        console.warn('Order was created, but payment logging failed:', paymentError);
-      }
-
-      setCompletedOrder({ ...orderResult, total_amount: orderTotal });
+      setCompletedOrder(orderResult);
       setShowKHQRModal(false);
       clearCart();
     } catch (orderError) {

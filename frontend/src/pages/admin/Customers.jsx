@@ -82,7 +82,7 @@ const Customers = () => {
       <Header title="Customer Directory" />
 
       <div className="admin-body">
-        <div className="admin-toolbar">
+        <div className="admin-toolbar customers-toolbar">
           <div className="admin-search-wrap">
             <Search size={18} />
             <input

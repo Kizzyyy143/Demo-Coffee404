@@ -37,7 +37,7 @@ const Header = ({ title = 'Dashboard' }) => {
           <div className="user-avatar" aria-hidden="true"><User size={20} /></div>
           <div className="user-info">
             <span className="user-name">{user?.username || 'Admin'}</span>
-            <span className="user-role">{user?.role === 'admin' ? 'Administrator' : 'Staff'}</span>
+            <span className="user-role">{user?.role === 'SUPER_ADMIN' ? 'Super Admin' : user?.role === 'ADMIN' ? 'Admin' : user?.role === 'STAFF' ? 'Staff' : 'Customer'}</span>
           </div>
           <button type="button" onClick={handleLogout} className="logout-btn" aria-label="Sign out" title="Sign out">
             <LogOut size={18} />

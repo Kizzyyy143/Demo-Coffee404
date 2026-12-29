@@ -3,6 +3,7 @@ import { CheckCircle2, DollarSign, Search } from 'lucide-react';
 import Header from '../../components/Header';
 import { paymentsAPI } from '../../services/api';
 import { formatUSD } from '../../services/khmerUtils';
+import { useAuth } from '../../context/AuthContext';
 
 const PAYMENT_METHODS = ['Cash', 'KHQR', 'Credit Card', 'Mobile Banking', 'Bank Transfer'];
 
@@ -12,6 +13,12 @@ const Payments = () => {
   const [methodFilter, setMethodFilter] = useState('All');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [refundTarget, setRefundTarget] = useState(null);
+  const [correctionType, setCorrectionType] = useState('REFUND');
+  const [refundReason, setRefundReason] = useState('');
+  const [refundBusy, setRefundBusy] = useState(false);
+  const { isAdmin, isSuperAdmin } = useAuth();
+  const canRefund = isAdmin || isSuperAdmin;
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -28,8 +35,11 @@ const Payments = () => {
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  const totalVolume = payments.reduce((sum, payment) => sum + (payment.status === 'Completed' ? Number(payment.amount) : 0), 0);
-  const settledCount = payments.filter((payment) => payment.status === 'Completed').length;
+  const completed = payments.filter((payment) => payment.status === 'Completed');
+  const grossSales = completed.reduce((sum, payment) => sum + (payment.entry_type === 'PAYMENT' ? Number(payment.amount) : 0), 0);
+  const totalRefunds = completed.reduce((sum, payment) => sum + (payment.entry_type === 'REFUND' ? Number(payment.amount) : 0), 0);
+  const totalReversals = completed.reduce((sum, payment) => sum + (payment.entry_type === 'REVERSAL' ? Number(payment.amount) : 0), 0);
+  const netSales = grossSales - totalRefunds - totalReversals;
   const filtered = payments.filter((payment) => {
     const matchesMethod = methodFilter === 'All' || payment.payment_method === methodFilter;
     const normalizedSearch = search.trim().toLowerCase();
@@ -39,23 +49,34 @@ const Payments = () => {
     return matchesMethod && matchesSearch;
   });
 
+  const submitRefund = async (event) => {
+    event.preventDefault();
+    if (!refundTarget || refundReason.trim().length < 3) return;
+    setRefundBusy(true);
+    setError('');
+    try {
+      if (correctionType === 'REFUND') await paymentsAPI.refund(refundTarget.id, refundReason.trim());
+      else await paymentsAPI.reverse(refundTarget.id, refundReason.trim());
+      setRefundTarget(null);
+      setRefundReason('');
+      await fetchData();
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not process the refund.');
+    } finally {
+      setRefundBusy(false);
+    }
+  };
+
   return (
     <div className="admin-page-content">
       <Header title="Payment Transactions" />
 
       <div className="admin-body">
-        <div className="payment-summary-banner">
-          <div className="volume-metric">
-            <DollarSign size={28} />
-            <div>
-              <span className="text-muted text-sm block">Total Settled Volume</span>
-              <h2 className="text-2xl font-bold">{formatUSD(totalVolume)}</h2>
-            </div>
-          </div>
-          <div className="volume-count">
-            <span className="text-muted text-sm block">Processed Transactions</span>
-            <h2 className="text-2xl font-bold">{settledCount}</h2>
-          </div>
+        <div className="reports-grid">
+          {[['Gross sales', grossSales], ['Total refunds', totalRefunds], ['Total reversals', totalReversals], ['Net sales', netSales]].map(([label, amount]) => <div className="report-card" key={label}>
+            <div className="card-header-row"><h3>{label}</h3>{label === 'Gross sales' && <DollarSign size={22} />}</div>
+            <strong className="big-amount">{formatUSD(amount)}</strong>
+          </div>)}
         </div>
 
         {error && <p className="payment-feedback error" role="alert">{error}</p>}
@@ -88,26 +109,42 @@ const Payments = () => {
           <table className="custom-table">
             <thead>
               <tr>
-                <th>Transaction ID</th><th>Order ID</th><th>Method</th>
-                <th>Amount</th><th>Status</th><th>Timestamp</th>
+                <th>Transaction ID</th><th>Type</th><th>Original payment</th><th>Order ID</th><th>Method</th>
+                <th>Amount</th><th>Status</th><th>Actor</th><th>Reason</th><th>Timestamp</th>{canRefund && <th>Action</th>}
               </tr>
             </thead>
             <tbody>
               {filtered.map((item) => (
                 <tr key={item.id}>
                   <td className="font-mono text-sm font-semibold">{item.transaction_id || `TXN-${item.id}`}</td>
+                  <td>{item.entry_type}</td>
+                  <td>{item.original_payment_id ? `#${item.original_payment_id}` : '—'}</td>
                   <td>Order #{item.order_id}</td>
                   <td><span className="method-pill">{item.payment_method}</span></td>
                   <td className="font-semibold">{formatUSD(item.amount)}</td>
                   <td><span className={`status-badge ${item.status === 'Completed' ? 'status-completed' : ''}`}><CheckCircle2 size={13} /> {item.status}</span></td>
+                  <td>{item.actor_role || 'Guest'}{item.actor_user_id ? ` #${item.actor_user_id}` : ''}</td><td>{item.reason || '—'}</td>
                   <td className="text-muted text-sm">{new Date(item.created_at).toLocaleString()}</td>
+                  {canRefund && <td>{item.entry_type === 'PAYMENT' && item.status === 'Completed' && <div className="table-actions">
+                    <button className="btn-secondary" type="button" onClick={() => { setRefundTarget(item); setCorrectionType('REFUND'); setRefundReason(''); }}>Refund</button>
+                    <button className="btn-secondary" type="button" onClick={() => { setRefundTarget(item); setCorrectionType('REVERSAL'); setRefundReason(''); }}>Reverse</button>
+                  </div>}</td>}
                 </tr>
               ))}
-              {!loading && filtered.length === 0 && <tr><td colSpan="6" className="text-muted">No matching payment transactions.</td></tr>}
+              {!loading && filtered.length === 0 && <tr><td colSpan={canRefund ? 11 : 10} className="text-muted">No matching payment transactions.</td></tr>}
             </tbody>
           </table>
         </div>
       </div>
+      {refundTarget && <div className="modal-overlay" onClick={() => setRefundTarget(null)}><section className="admin-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="modal-header"><h2>{correctionType === 'REFUND' ? 'Refund transaction' : 'Reverse transaction'}</h2><button className="close-btn" type="button" onClick={() => setRefundTarget(null)} aria-label="Close">×</button></div>
+        <p>A {correctionType.toLowerCase()} entry for transaction {refundTarget.transaction_id || `TXN-${refundTarget.id}`} will be appended to the history. The original {formatUSD(refundTarget.amount)} payment remains unchanged.</p>
+        <form className="admin-form" onSubmit={submitRefund}>
+          <label htmlFor="refund-reason">Reason</label>
+          <textarea id="refund-reason" required minLength={3} maxLength={500} value={refundReason} onChange={(event) => setRefundReason(event.target.value)} />
+          <div className="modal-actions"><button className="btn-secondary" type="button" onClick={() => setRefundTarget(null)}>Cancel</button><button className="btn-primary" type="submit" disabled={refundBusy || refundReason.trim().length < 3}>{refundBusy ? 'Processing…' : `Confirm ${correctionType.toLowerCase()}`}</button></div>
+        </form>
+      </section></div>}
     </div>
   );
 };

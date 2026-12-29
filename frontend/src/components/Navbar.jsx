@@ -6,7 +6,7 @@ import { useCart } from '../context/CartContext';
 import { formatKHR, formatUSD } from '../services/khmerUtils';
 
 const Navbar = () => {
-  const { user, isAuthenticated, isAdmin, logout } = useAuth();
+  const { user, isAuthenticated, isAdmin, isSuperAdmin, isStaff, logout } = useAuth();
   const { totalCount, totalAmount, setIsCartOpen } = useCart();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
@@ -75,9 +75,9 @@ const Navbar = () => {
               <span className="en">Cart</span>
             </Link>
 
-            {isAdmin && (
+            {(isAdmin || isSuperAdmin || isStaff) && (
               <Link
-                to="/admin"
+                to={isSuperAdmin ? '/superadmin/dashboard' : isAdmin ? '/admin/dashboard' : '/staff/dashboard'}
                 className="admin-nav-pill"
                 onClick={() => setMobileMenuOpen(false)}
               >
@@ -101,6 +101,7 @@ const Navbar = () => {
 
             {isAuthenticated ? (
               <div className="user-dropdown">
+                {user?.role === 'CUSTOMER' && <><Link to="/account" className="customer-account-link">Account</Link><Link to="/my-orders" className="customer-account-link">My orders</Link></>}
                 <span className="user-greeting">សួស្តី, {user?.username}</span>
                 <button onClick={handleLogout} className="btn-logout" title="ចាកចេញ (Logout)">
                   <LogOut size={18} />

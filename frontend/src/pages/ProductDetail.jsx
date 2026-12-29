@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ShoppingBag, Plus, Minus, Check, Coffee } from 'lucide-react';
+import { ArrowLeft, Plus, Minus } from 'lucide-react';
 import { productsAPI } from '../services/api';
 import { useCart } from '../context/CartContext';
 import PercentSugar from '../components/PercentSugar';
@@ -104,7 +104,6 @@ const ProductDetail = () => {
               />
             ) : (
               <div className="detail-placeholder">
-                <Coffee size={80} />
               </div>
             )}
           </div>
@@ -133,7 +132,7 @@ const ProductDetail = () => {
                       className={`btn-custom-chip ${tempType === t.id ? 'active' : ''}`}
                       onClick={() => setTempType(t.id)}
                     >
-                      {t.icon} {t.labelKm} ({t.labelEn})
+                      {t.labelKm} ({t.labelEn})
                     </button>
                   ))}
                 </div>
@@ -195,12 +194,10 @@ const ProductDetail = () => {
               <button className="btn-add-detail" onClick={handleAddToCart}>
                 {addedNotice ? (
                   <>
-                    <Check size={18} />
                     <span>បានបន្ថែមក្នុងកន្ត្រក! (Added)</span>
                   </>
                 ) : (
                   <>
-                    <ShoppingBag size={18} />
                     <span>
                       បន្ថែមក្នុងកន្ត្រក ({formatUSD(totalPrice)} • {formatKHR(totalPrice)})
                     </span>

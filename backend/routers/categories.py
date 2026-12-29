@@ -5,6 +5,7 @@ from typing import List
 from database import get_db
 import models
 import schemas
+from auth import require_permission
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
 
@@ -13,7 +14,7 @@ def get_categories(db: Session = Depends(get_db)):
     return db.query(models.Category).all()
 
 @router.post("/", response_model=schemas.CategoryResponse, status_code=status.HTTP_201_CREATED)
-def create_category(cat_in: schemas.CategoryCreate, db: Session = Depends(get_db)):
+def create_category(cat_in: schemas.CategoryCreate, db: Session = Depends(get_db), _staff=Depends(require_permission("manage_products"))):
     existing = db.query(models.Category).filter(models.Category.name == cat_in.name).first()
     if existing:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Category already exists")
@@ -24,7 +25,7 @@ def create_category(cat_in: schemas.CategoryCreate, db: Session = Depends(get_db
     return new_cat
 
 @router.put("/{cat_id}", response_model=schemas.CategoryResponse)
-def update_category(cat_id: int, cat_in: schemas.CategoryCreate, db: Session = Depends(get_db)):
+def update_category(cat_id: int, cat_in: schemas.CategoryCreate, db: Session = Depends(get_db), _staff=Depends(require_permission("manage_products"))):
     cat = db.query(models.Category).filter(models.Category.id == cat_id).first()
     if not cat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")
@@ -36,7 +37,7 @@ def update_category(cat_id: int, cat_in: schemas.CategoryCreate, db: Session = D
     return cat
 
 @router.delete("/{cat_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_category(cat_id: int, db: Session = Depends(get_db)):
+def delete_category(cat_id: int, db: Session = Depends(get_db), _staff=Depends(require_permission("manage_products"))):
     cat = db.query(models.Category).filter(models.Category.id == cat_id).first()
     if not cat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found")

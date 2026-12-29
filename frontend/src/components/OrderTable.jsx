@@ -2,7 +2,7 @@ import React from 'react';
 import { Clock, CheckCircle2, AlertCircle, XCircle } from 'lucide-react';
 import { formatUSD, formatKHR } from '../services/khmerUtils';
 
-const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails }) => {
+const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails, onEditItems }) => {
   const getStatusBadge = (status) => {
     switch (status?.toLowerCase()) {
       case 'completed':
@@ -45,7 +45,7 @@ const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails }) => {
             <th>Total</th>
             <th>Payment</th>
             <th>Status</th>
-            {onUpdateStatus && <th>Actions</th>}
+            {(onUpdateStatus || onEditItems) && <th>Actions</th>}
           </tr>
         </thead>
         <tbody>
@@ -73,10 +73,10 @@ const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails }) => {
               </td>
               <td>{getPaymentBadge(order.payment_status)}</td>
               <td>{getStatusBadge(order.status)}</td>
-              {onUpdateStatus && (
+              {(onUpdateStatus || onEditItems) && (
                 <td>
                   <div className="table-actions">
-                    <select
+                    {onUpdateStatus && <select
                       className="status-select"
                       value={order.status}
                       onChange={(e) => onUpdateStatus(order.id, e.target.value)}
@@ -86,7 +86,10 @@ const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails }) => {
                       <option value="Ready">Ready</option>
                       <option value="Completed">Completed</option>
                       <option value="Cancelled">Cancelled</option>
-                    </select>
+                    </select>}
+                    {onEditItems && order.payment_status === 'Unpaid' && order.status !== 'Cancelled' && order.status !== 'Completed' && (
+                      <button className="btn-secondary" type="button" onClick={() => onEditItems(order)}>Edit items</button>
+                    )}
                   </div>
                 </td>
               )}

@@ -1,12 +1,19 @@
 import os
+import json
+import jwt as pyjwt
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import inspect
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=False)
 
 from database import engine, Base, SessionLocal
+from demo_mode import disable_demo_accounts_in_production
+from migrations import migrate_existing_schema
 import models
-from auth import get_password_hash
+from auth import JWT_ALGORITHM, JWT_SECRET_KEY
+from commands.create_super_admin import ensure_rbac_catalog
 from routers import (
     auth,
     products,
@@ -16,27 +23,23 @@ from routers import (
     employees,
     inventory,
     payments,
-    reports
+    reports,
+    admin,
 )
 
-# Add nullable provider IDs to existing SQLite databases before metadata setup.
-def migrate_social_auth_columns():
-    if not inspect(engine).has_table("users"):
-        return
-    existing_columns = {column["name"] for column in inspect(engine).get_columns("users")}
-    with engine.begin() as connection:
-        if "google_sub" not in existing_columns:
-            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)")
-        if "apple_sub" not in existing_columns:
-            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN apple_sub VARCHAR(255)")
-        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)")
-        connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_apple_sub ON users (apple_sub)")
-
-
-migrate_social_auth_columns()
+migrate_existing_schema(engine)
 
 # Initialize database schema
 Base.metadata.create_all(bind=engine)
+# Run additive migrations again after new tables are created so database guards are installed.
+migrate_existing_schema(engine)
+
+if os.getenv("APP_ENV", "development").strip().lower() in {"prod", "production"}:
+    production_db = SessionLocal()
+    try:
+        disable_demo_accounts_in_production(production_db)
+    finally:
+        production_db.close()
 
 app = FastAPI(
     title="Coffee Shop API",
@@ -44,14 +47,51 @@ app = FastAPI(
     version="1.0.0"
 )
 
+
+@app.middleware("http")
+async def audit_staff_mutations(request, call_next):
+    response = await call_next(request)
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"} or not (200 <= response.status_code < 300):
+        return response
+    path = request.url.path
+    if path.startswith("/api/admin/"):
+        return response  # Staff-management endpoints write richer audit entries themselves.
+    if path.startswith("/api/payments/") or path.startswith("/api/orders/") or path.startswith("/api/products/"):
+        return response  # Financial/order/product mutations create structured domain audit events.
+    authorization = request.headers.get("authorization", "")
+    if not authorization.lower().startswith("bearer "):
+        return response
+    try:
+        payload = pyjwt.decode(authorization[7:].strip(), JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM], options={"require": ["exp", "sub"]})
+        username = payload.get("sub")
+    except pyjwt.PyJWTError:
+        return response
+    if not username:
+        return response
+    db = SessionLocal()
+    try:
+        actor = db.query(models.User).filter(models.User.username == username, models.User.is_active.is_(True)).first()
+        if actor and actor.role in {"STAFF", "ADMIN", "SUPER_ADMIN"}:
+            db.add(models.AuditLog(
+                actor_user_id=actor.id,
+                actor_role=actor.role,
+                action=f"{request.method.lower()}.{path.removeprefix('/api/').replace('/', '.')} ".strip(),
+                target_type=path.removeprefix("/api/").split("/", 1)[0],
+                target_id=path.removeprefix("/api/").rsplit("/", 1)[-1] if path.count("/") > 2 else None,
+                details=json.dumps({"method": request.method, "path": path}),
+            ))
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+    return response
+
 # CORS Configuration
-origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "*"
-]
+origins = [origin.strip() for origin in os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+).split(",") if origin.strip()]
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,23 +116,17 @@ app.include_router(employees.router, prefix="/api")
 app.include_router(inventory.router, prefix="/api")
 app.include_router(payments.router, prefix="/api")
 app.include_router(reports.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 
 @app.on_event("startup")
 def seed_initial_data():
     db = SessionLocal()
     try:
-        # Check if users already seeded
-        if db.query(models.User).count() == 0:
-            admin_user = models.User(
-                username="admin",
-                email="admin@coffeeshop.com",
-                hashed_password=get_password_hash("admin123"),
-                full_name="Head Barista & Admin",
-                role="admin",
-                phone="081-234-5678"
-            )
-            db.add(admin_user)
+        ensure_rbac_catalog(db)
+        db.commit()
 
+        # Seed store data independently; never create a public or default administrator.
+        if db.query(models.Category).count() == 0:
             # Seed Categories
             cat_coffee = models.Category(name="Espresso & Coffee", description="Rich aromatic brewed coffee and espresso drinks")
             cat_tea = models.Category(name="Teas & Matcha", description="Organic ceremonial grade matchas and fragrant teas")
@@ -120,7 +154,7 @@ def seed_initial_data():
             ]
             db.add_all(sample_inventory)
 
-            # Seed Employees
+            # Seed employee roster records; these are not login accounts.
             sample_employees = [
                 models.Employee(name="Alex River", email="alex@coffeeshop.com", phone="082-111-2233", position="Store Manager", salary=3500.0, shift="Morning"),
                 models.Employee(name="Sam Taylor", email="sam@coffeeshop.com", phone="083-444-5566", position="Lead Barista", salary=2800.0, shift="Morning"),

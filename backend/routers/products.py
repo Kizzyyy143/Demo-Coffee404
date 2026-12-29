@@ -1,4 +1,5 @@
 import os
+import json
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy.orm import Session
@@ -7,15 +8,31 @@ from typing import List, Optional
 from database import get_db
 import models
 import schemas
-from auth import get_current_admin
+from auth import require_permission
 
 router = APIRouter(prefix="/products", tags=["Products"])
+
+
+def _audit_product(db, actor, action, product, reason=None, previous_price=None):
+    details = {"actor_user_id": actor.id, "actor_role": actor.role, "action": action, "product_id": product.id, "name": product.name, "amount": round(float(product.price), 2), "reason": reason}
+    if previous_price is not None:
+        details["previous_amount"] = round(float(previous_price), 2)
+    db.add(models.AuditLog(
+        actor_user_id=actor.id,
+        actor_role=actor.role,
+        action=action,
+        target_type="product",
+        target_id=str(product.id),
+        amount=round(float(product.price), 2),
+        reason=reason,
+        details=json.dumps(details, ensure_ascii=False, sort_keys=True),
+    ))
 
 @router.post("/upload-image")
 async def upload_product_image(
     request: Request,
     file: UploadFile = File(...),
-    admin=Depends(get_current_admin),
+    admin=Depends(require_permission("manage_products")),
 ):
     allowed_types = {
         "image/jpeg": ".jpg",
@@ -32,6 +49,14 @@ async def upload_product_image(
         raise HTTPException(status_code=413, detail="Image must be 5 MB or smaller")
     if not image_data:
         raise HTTPException(status_code=400, detail="The selected image is empty")
+    signatures = {
+        ".jpg": lambda data: data.startswith(b"\xff\xd8\xff"),
+        ".png": lambda data: data.startswith(b"\x89PNG\r\n\x1a\n"),
+        ".gif": lambda data: data.startswith((b"GIF87a", b"GIF89a")),
+        ".webp": lambda data: len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP",
+    }
+    if not signatures[extension](image_data):
+        raise HTTPException(status_code=400, detail="The uploaded file does not match its image type")
 
     uploads_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads")
     os.makedirs(uploads_dir, exist_ok=True)
@@ -56,33 +81,58 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
     return product
 
 @router.post("/", response_model=schemas.ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(product_in: schemas.ProductCreate, db: Session = Depends(get_db)):
-    new_product = models.Product(**product_in.dict())
-    db.add(new_product)
-    db.commit()
-    db.refresh(new_product)
-    return new_product
+def create_product(product_in: schemas.ProductCreate, db: Session = Depends(get_db), staff=Depends(require_permission("manage_products"))):
+    if staff.role == "STAFF":
+        raise HTTPException(status_code=403, detail="Staff cannot set product prices or create priced products")
+    new_product = models.Product(**product_in.model_dump(exclude={"reason"}))
+    try:
+        db.add(new_product)
+        db.flush()
+        _audit_product(db, staff, "product.created", new_product, (product_in.reason or "").strip() or None)
+        db.commit()
+        db.refresh(new_product)
+        return new_product
+    except Exception:
+        db.rollback()
+        raise
 
 @router.put("/{product_id}", response_model=schemas.ProductResponse)
-def update_product(product_id: int, product_in: schemas.ProductCreate, db: Session = Depends(get_db)):
+def update_product(product_id: int, product_in: schemas.ProductCreate, db: Session = Depends(get_db), staff=Depends(require_permission("manage_products"))):
     product = db.query(models.Product).filter(models.Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+
+    price_changed = round(float(product_in.price), 2) != round(float(product.price), 2)
+    if staff.role == "STAFF" and price_changed:
+        raise HTTPException(status_code=403, detail="Staff cannot modify product prices")
+    reason = (product_in.reason or "").strip() or None
+    if price_changed and (reason is None or len(reason) < 3):
+        raise HTTPException(status_code=400, detail="A reason is required when changing a product price")
+    previous_price = product.price
     
-    for key, value in product_in.dict().items():
+    for key, value in product_in.model_dump(exclude={"reason"}).items():
         setattr(product, key, value)
     
-    db.commit()
-    db.refresh(product)
-    return product
+    try:
+        _audit_product(db, staff, "product.price_changed" if price_changed else "product.updated", product, reason, previous_price if price_changed else None)
+        db.commit()
+        db.refresh(product)
+        return product
+    except Exception:
+        db.rollback()
+        raise
 
 @router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
+def delete_product(product_id: int, db: Session = Depends(get_db), _staff=Depends(require_permission("manage_products"))):
     product = db.query(models.Product).filter(models.Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
-    
-    db.delete(product)
-    db.commit()
-    return None
+    try:
+        _audit_product(db, _staff, "product.deleted", product, "Removed from active product catalog")
+        db.delete(product)
+        db.commit()
+        return None
+    except Exception:
+        db.rollback()
+        raise
 

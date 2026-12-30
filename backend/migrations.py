@@ -1,4 +1,6 @@
 import json
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import inspect
 from sqlalchemy.engine import Engine
 
@@ -75,7 +77,66 @@ def migrate_existing_schema(engine: Engine) -> None:
                 connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN delivery_fee FLOAT NOT NULL DEFAULT 0")
             if "sales_channel" not in order_columns:
                 connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN sales_channel VARCHAR(20) NOT NULL DEFAULT 'storefront'")
+            if "kitchen_notes" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN kitchen_notes TEXT")
+            if "is_priority" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN is_priority BOOLEAN NOT NULL DEFAULT 0")
+            if "business_date" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN business_date DATE")
+            if "queue_number" not in order_columns:
+                connection.exec_driver_sql("ALTER TABLE orders ADD COLUMN queue_number INTEGER")
             connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders (user_id)")
+            migrated_order_columns = {column["name"] for column in inspect(connection).get_columns("orders")}
+            if {"payment_status", "status", "is_priority", "created_at"}.issubset(migrated_order_columns):
+                connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_orders_kitchen_queue ON orders (payment_status, status, is_priority, created_at)")
+
+            connection.exec_driver_sql("CREATE TABLE IF NOT EXISTS daily_queue_counters (business_date DATE PRIMARY KEY, last_queue_number INTEGER NOT NULL)")
+            has_created_at = "created_at" in migrated_order_columns
+            select_columns = "id, business_date, queue_number" + (", created_at" if has_created_at else "")
+            rows = connection.exec_driver_sql(f"SELECT {select_columns} FROM orders ORDER BY id").mappings().all()
+            try:
+                phnom_penh = ZoneInfo("Asia/Phnom_Penh")
+            except ZoneInfoNotFoundError:
+                phnom_penh = timezone(timedelta(hours=7), name="Asia/Phnom_Penh")
+            queue_maxima = {}
+            prepared = []
+            for row in rows:
+                raw_business_date = row["business_date"]
+                current_date = date.fromisoformat(str(raw_business_date)[:10]) if raw_business_date else None
+                raw_created_at = row.get("created_at") if has_created_at else None
+                if current_date is None and raw_created_at:
+                    try:
+                        created_at = datetime.fromisoformat(str(raw_created_at).replace("Z", "+00:00"))
+                        if created_at.tzinfo is None:
+                            created_at = created_at.replace(tzinfo=timezone.utc)
+                        current_date = created_at.astimezone(phnom_penh).date()
+                    except (TypeError, ValueError):
+                        current_date = None
+                if current_date is None:
+                    current_date = datetime.now(phnom_penh).date()
+                queue_number = row["queue_number"]
+                if queue_number is not None:
+                    queue_maxima[current_date] = max(queue_maxima.get(current_date, 0), int(queue_number))
+                prepared.append((int(row["id"]), current_date, queue_number, raw_business_date is None))
+
+            for order_id, current_date, queue_number, needs_business_date in prepared:
+                if queue_number is None:
+                    queue_maxima[current_date] = queue_maxima.get(current_date, 0) + 1
+                    queue_number = queue_maxima[current_date]
+                    connection.exec_driver_sql(
+                        "UPDATE orders SET business_date = ?, queue_number = ? WHERE id = ?",
+                        (current_date.isoformat(), queue_number, order_id),
+                    )
+                elif needs_business_date:
+                    connection.exec_driver_sql("UPDATE orders SET business_date = ? WHERE id = ?", (current_date.isoformat(), order_id))
+
+            for current_date, last_queue_number in queue_maxima.items():
+                connection.exec_driver_sql(
+                    "INSERT INTO daily_queue_counters (business_date, last_queue_number) VALUES (?, ?) "
+                    "ON CONFLICT(business_date) DO UPDATE SET last_queue_number = MAX(last_queue_number, excluded.last_queue_number)",
+                    (current_date.isoformat(), last_queue_number),
+                )
+            connection.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_business_date_queue_number ON orders (business_date, queue_number)")
 
     inspector = inspect(engine)
     if inspector.has_table("payments"):

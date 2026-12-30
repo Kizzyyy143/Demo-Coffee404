@@ -1,6 +1,6 @@
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
-from datetime import datetime
+from datetime import date, datetime
 
 # Token Schemas
 class Token(BaseModel):
@@ -360,6 +360,7 @@ class OrderCreate(BaseModel):
     customer_name: str
     payment_method: Optional[str] = "Cash"
     notes: Optional[str] = None
+    kitchen_notes: Optional[str] = Field(default=None, max_length=1000)
     discount_code: Optional[str] = None
     sales_channel: str = Field(default="storefront", pattern="^(storefront|pos)$")
     items: List[OrderItemCreate]
@@ -388,6 +389,8 @@ class OrderItemsUpdate(BaseModel):
 class OrderResponse(BaseModel):
     id: int
     order_number: str
+    business_date: Optional[date] = None
+    queue_number: Optional[int] = None
     customer_id: Optional[int] = None
     customer_name: str
     total_amount: float
@@ -399,6 +402,8 @@ class OrderResponse(BaseModel):
     delivery_fee: float = 0
     sales_channel: str = "storefront"
     cashier_name: Optional[str] = None
+    kitchen_notes: Optional[str] = None
+    is_priority: bool = False
     status: str
     payment_status: str
     notes: Optional[str] = None
@@ -407,6 +412,31 @@ class OrderResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+class KitchenOrderItem(BaseModel):
+    id: int
+    product_name: str
+    quantity: int
+
+    class Config:
+        from_attributes = True
+
+class KitchenOrderResponse(BaseModel):
+    id: int
+    order_number: str
+    business_date: Optional[date] = None
+    queue_number: Optional[int] = None
+    status: str
+    is_priority: bool
+    kitchen_notes: Optional[str] = None
+    created_at: datetime
+    items: List[KitchenOrderItem] = []
+
+    class Config:
+        from_attributes = True
+
+class OrderPriorityUpdate(BaseModel):
+    is_priority: bool
 
 # Payment Schemas
 class PaymentBase(BaseModel):

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Clock, CheckCircle2, AlertCircle, XCircle } from 'lucide-react';
-import { formatUSD } from '../services/khmerUtils';
+import { formatUSD, formatQueueLabel } from '../services/khmerUtils';
 
 const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails, onEditItems }) => {
   const getStatusBadge = (status) => {
@@ -51,7 +51,7 @@ const OrderTable = ({ orders = [], onUpdateStatus, onViewDetails, onEditItems })
         <tbody>
           {orders.map((order) => (
             <tr key={order.id}>
-              <td className="font-mono font-semibold">{order.order_number}</td>
+              <td className="font-mono font-semibold"><span className="order-queue-value">{order.queue_number != null ? formatQueueLabel(order.queue_number) : '—'}</span><small className="order-permanent-value">{order.order_number}</small></td>
               <td>{order.customer_name}</td>
               <td className="text-muted">
                 {order.created_at ? new Date(order.created_at).toLocaleDateString('en-US') : 'Today'}

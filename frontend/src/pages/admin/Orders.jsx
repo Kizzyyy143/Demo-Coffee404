@@ -3,6 +3,8 @@ import { Search, Filter, ShoppingBag } from 'lucide-react';
 import Header from '../../components/Header';
 import OrderTable from '../../components/OrderTable';
 import { ordersAPI, productsAPI } from '../../services/api';
+import { useLanguage } from '../../context/LanguageContext';
+import { formatQueueNumber } from '../../services/khmerUtils';
 
 const parseItem = (item) => {
   const match = item.product_name.match(/\((Small|Medium|Large), (\d{1,3}% sugar), (Iced|Hot|Frappe)\)$/i);
@@ -16,6 +18,7 @@ const parseItem = (item) => {
 };
 
 const Orders = () => {
+  const { t } = useLanguage();
   const [orders, setOrders] = useState([]);
   const [statusFilter, setStatusFilter] = useState('All');
   const [search, setSearch] = useState('');
@@ -79,6 +82,7 @@ const Orders = () => {
     const matchesStatus = statusFilter === 'All' || o.status.toLowerCase() === statusFilter.toLowerCase();
     const matchesSearch =
       o.order_number.toLowerCase().includes(search.toLowerCase()) ||
+      `${o.queue_number ?? ''} ${formatQueueNumber(o.queue_number)}`.includes(search.trim()) ||
       o.customer_name.toLowerCase().includes(search.toLowerCase());
     return matchesStatus && matchesSearch;
   });
@@ -127,7 +131,7 @@ const Orders = () => {
               {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
             </select></label>
             <label>Qty<input type="number" min="1" max="100" value={item.quantity} onChange={(event) => setEditItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: Number(event.target.value) } : row))} /></label>
-            <label>Size<select value={item.size} onChange={(event) => setEditItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, size: event.target.value } : row))}><option>Small</option><option>Medium</option><option>Large</option></select></label>
+            <label>{t('Size')}<select value={item.size} onChange={(event) => setEditItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, size: event.target.value } : row))}><option value="Small">{t('Small')}</option><option value="Medium">{t('Medium')}</option><option value="Large">{t('Large')}</option></select></label>
             <label>Sugar<select value={item.sugar} onChange={(event) => setEditItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, sugar: event.target.value } : row))}>{[0, 25, 50, 70, 100, 120, 150].map((value) => <option key={value} value={`${value}%`}>{value}%</option>)}</select></label>
             <label>Type<select value={item.beverage_type} onChange={(event) => setEditItems((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, beverage_type: event.target.value } : row))}><option value="iced">Iced</option><option value="hot">Hot</option><option value="frappe">Frappe</option></select></label>
             <button className="btn-secondary" type="button" onClick={() => setEditItems((current) => current.filter((_, rowIndex) => rowIndex !== index))} aria-label="Remove drink">Remove</button>

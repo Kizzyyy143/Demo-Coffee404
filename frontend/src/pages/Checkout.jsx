@@ -4,7 +4,7 @@ import { CheckCircle2, CreditCard, Banknote, QrCode, ArrowLeft, Coffee, X, Arrow
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { ordersAPI } from '../services/api';
-import { formatUSD, formatKHR } from '../services/khmerUtils';
+import { formatUSD, formatKHR, formatQueueLabel } from '../services/khmerUtils';
 import Discount from '../components/Discount';
 import { useLanguage } from '../context/LanguageContext';
 
@@ -33,6 +33,19 @@ const Checkout = () => {
   const discountAmount = activePromo ? (totalAmount * activePromo.discountPercent) / 100 : 0;
   const orderTotal = Math.max(0, totalAmount - discountAmount + deliveryFee);
 
+  const printReceipt = (paperWidth) => {
+    document.documentElement.dataset.receiptPaper = paperWidth;
+    let timeoutId;
+    const clearPaperChoice = () => {
+      delete document.documentElement.dataset.receiptPaper;
+      window.clearTimeout(timeoutId);
+      window.removeEventListener('afterprint', clearPaperChoice);
+    };
+    window.addEventListener('afterprint', clearPaperChoice, { once: true });
+    timeoutId = window.setTimeout(clearPaperChoice, 30000);
+    window.print();
+  };
+
   const handleChange = (event) => {
     const { name, value } = event.target;
     setFormData((current) => ({ ...current, [name]: value }));
@@ -52,6 +65,7 @@ const Checkout = () => {
     try {
       const orderPayload = {
         customer_name: formData.name.trim(),
+        kitchen_notes: formData.notes.trim() || null,
         payment_method: formData.paymentMethod,
         notes: `Email: ${formData.email.trim() || 'Not provided'} | Phone: ${formData.phone.trim()} | District: ${formData.district} | Address: ${formData.address.trim() || 'Pickup'} | Payment: ${formData.paymentMethod} | Customer notes: ${formData.notes.trim() || 'None'} | Delivery fee: ${deliveryFee.toFixed(2)} | Promo: ${activePromo?.code || 'None'}`,
         discount_code: activePromo?.code || null,
@@ -96,6 +110,7 @@ const Checkout = () => {
           <p className="success-sub">{t('Thanks, {name}. We’re preparing your order and will contact you if needed.', { name: formData.name })}</p>
           <p className="receipt-section-label">Order details</p>
           <div className="receipt-meta">
+            {completedOrder.queue_number != null && <div className="success-order-info receipt-queue-number"><span>{t('Queue number')}</span><strong>{formatQueueLabel(completedOrder.queue_number)}</strong></div>}
             <div className="success-order-info"><span>{t('Order number')}</span><strong className="receipt-order-number">{completedOrder.order_number || `#${completedOrder.id}`}</strong></div>
             <div className="success-order-info"><span><Clock3 size={15} aria-hidden="true" /> {t('Order time')}</span><strong>{orderTime}</strong></div>
             <div className="success-order-info receipt-wait"><span>{t('Estimated wait')}</span><strong>{t('About {min}–{max} minutes', { min: 15, max: 20 })}</strong></div>
@@ -114,7 +129,8 @@ const Checkout = () => {
           )}
           <div className="success-total"><span>{t('Order total')}</span><strong>{formatUSD(completedOrder.total_amount)} <small>{formatKHR(completedOrder.total_amount)}</small></strong></div>
           <div className="success-actions">
-            <button type="button" className="btn-secondary receipt-print-button" onClick={() => window.print()}><Printer size={17} /> {t('Print receipt')}</button>
+            <button type="button" className="btn-secondary receipt-print-button" onClick={() => printReceipt('58')}><Printer size={17} /> {t('Print 58mm')}</button>
+            <button type="button" className="btn-secondary receipt-print-button" onClick={() => printReceipt('80')}><Printer size={17} /> {t('Print 80mm')}</button>
             <Link to="/menu" className="btn-primary">{t('Order more')}</Link>
             <Link to="/" className="btn-secondary">{t('Back home')}</Link>
           </div>

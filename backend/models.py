@@ -1,5 +1,5 @@
 import datetime
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, UniqueConstraint, CheckConstraint
+from sqlalchemy import Column, Integer, String, Float, Boolean, Date, DateTime, ForeignKey, Text, UniqueConstraint, CheckConstraint, Index
 from sqlalchemy.orm import relationship
 from database import Base
 
@@ -245,9 +245,15 @@ class ExternalExpense(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        Index("ix_orders_kitchen_queue", "payment_status", "status", "is_priority", "created_at"),
+        UniqueConstraint("business_date", "queue_number", name="uq_orders_business_date_queue_number"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     order_number = Column(String(50), unique=True, index=True)
+    business_date = Column(Date, nullable=True, index=True)
+    queue_number = Column(Integer, nullable=True)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     customer_name = Column(String(100))
@@ -259,8 +265,10 @@ class Order(Base):
     service_charge_amount = Column(Float, default=0.0, nullable=False, server_default="0")
     delivery_fee = Column(Float, default=0.0, nullable=False, server_default="0")
     sales_channel = Column(String(20), default="storefront", nullable=False, server_default="storefront")
+    kitchen_notes = Column(Text, nullable=True)
+    is_priority = Column(Boolean, nullable=False, default=False, server_default="0")
     financial_revision = Column(Integer, default=0, nullable=False, server_default="0")
-    status = Column(String(30), default="Pending")      # Pending, Preparing, Ready, Completed, Cancelled
+    status = Column(String(30), default="Pending")      # Pending, New, Accepted, Preparing, Ready, Completed, Cancelled
     payment_status = Column(String(30), default="Unpaid") # Unpaid, Paid, Refunded
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -268,6 +276,13 @@ class Order(Base):
     customer = relationship("Customer", back_populates="orders")
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="order")
+
+
+class DailyQueueCounter(Base):
+    __tablename__ = "daily_queue_counters"
+
+    business_date = Column(Date, primary_key=True)
+    last_queue_number = Column(Integer, nullable=False, default=0)
 
 class OrderItem(Base):
     __tablename__ = "order_items"

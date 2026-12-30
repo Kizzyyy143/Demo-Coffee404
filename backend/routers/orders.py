@@ -1,8 +1,11 @@
 import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from typing import List
 
@@ -17,8 +20,26 @@ PROMO_RULES = {
     "COFFEE15": (15, 10),
     "SWEET20": (20, 20),
 }
-ALLOWED_ORDER_STATUSES = {"Pending", "Preparing", "Ready", "Completed", "Cancelled"}
+ALLOWED_ORDER_STATUSES = {"Pending", "New", "Accepted", "Preparing", "Ready", "Completed", "Cancelled"}
+KITCHEN_NEXT_STATUS = {"New": "Accepted", "Accepted": "Preparing", "Preparing": "Ready", "Ready": "Completed"}
 POS_EXTRAS = {"extra espresso": 0.75, "oat milk": 0.50, "pearls": 0.75, "vanilla": 0.50}
+try:
+    BUSINESS_TIMEZONE = ZoneInfo("Asia/Phnom_Penh")
+except ZoneInfoNotFoundError:
+    BUSINESS_TIMEZONE = timezone(timedelta(hours=7), name="Asia/Phnom_Penh")
+
+
+def _allocate_daily_queue_number(db: Session, business_date=None) -> int:
+    business_date = business_date or datetime.now(BUSINESS_TIMEZONE).date()
+    counter = models.DailyQueueCounter
+    statement = sqlite_insert(counter).values(business_date=business_date, last_queue_number=1)
+    statement = statement.on_conflict_do_update(
+        index_elements=[counter.business_date],
+        set_={"last_queue_number": counter.last_queue_number + 1},
+    )
+    db.execute(statement)
+    db.flush()
+    return db.query(counter.last_queue_number).filter(counter.business_date == business_date).scalar()
 
 
 def _configured_rate(name: str) -> float:
@@ -141,6 +162,73 @@ def get_orders(db: Session = Depends(get_db), _staff=Depends(require_permission(
     return db.query(models.Order).order_by(models.Order.created_at.desc()).all()
 
 
+@router.get("/kitchen", response_model=List[schemas.KitchenOrderResponse])
+def get_kitchen_orders(db: Session = Depends(get_db), _staff=Depends(require_permission("manage_kitchen"))):
+    active_statuses = {"Pending", "New", "Accepted", "Preparing", "Ready", "Completed"}
+    rows = db.query(models.Order).filter(
+        models.Order.payment_status == "Paid", models.Order.status.in_(active_statuses),
+    ).order_by(models.Order.is_priority.desc(), models.Order.created_at.asc()).all()
+    result = []
+    for order in rows:
+        data = schemas.KitchenOrderResponse.model_validate(order, from_attributes=True)
+        if data.status == "Pending":
+            data.status = "New"
+        result.append(data)
+    return result
+
+
+@router.put("/{order_id}/priority", response_model=schemas.KitchenOrderResponse)
+def update_kitchen_priority(order_id: int, request: schemas.OrderPriorityUpdate, db: Session = Depends(get_db), actor: models.User = Depends(require_permission("manage_kitchen"))):
+    order = db.query(models.Order).filter(models.Order.id == order_id).with_for_update().first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.payment_status != "Paid" or order.status in {"Cancelled", "Completed"}:
+        raise HTTPException(status_code=409, detail="Only active paid kitchen orders can be prioritized")
+    expected = order.financial_revision
+    claimed = db.query(models.Order).filter(
+        models.Order.id == order.id, models.Order.financial_revision == expected,
+        models.Order.payment_status == "Paid", models.Order.status == order.status,
+    ).update({models.Order.is_priority: request.is_priority,
+              models.Order.financial_revision: models.Order.financial_revision + 1}, synchronize_session=False)
+    if not claimed:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Order changed; refresh the kitchen screen")
+    _audit(db, actor, "order.kitchen_priority_changed", order, {"is_priority": request.is_priority})
+    db.commit()
+    db.refresh(order)
+    result = schemas.KitchenOrderResponse.model_validate(order, from_attributes=True)
+    if result.status == "Pending":
+        result.status = "New"
+    return result
+
+
+@router.put("/kitchen/{order_id}/status", response_model=schemas.KitchenOrderResponse)
+def update_kitchen_order_status(order_id: int, request: schemas.OrderUpdate, db: Session = Depends(get_db), actor: models.User = Depends(require_permission("manage_kitchen"))):
+    if not request.status or request.status not in KITCHEN_NEXT_STATUS.values():
+        raise HTTPException(status_code=400, detail="Unsupported kitchen status")
+    order = db.query(models.Order).filter(models.Order.id == order_id).with_for_update().first()
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.payment_status != "Paid":
+        raise HTTPException(status_code=409, detail="Kitchen can only update paid orders")
+    previous_status = "New" if order.status == "Pending" else order.status
+    if KITCHEN_NEXT_STATUS.get(previous_status) != request.status:
+        raise HTTPException(status_code=409, detail="Order changed or is not at the expected kitchen step")
+    claimed = db.query(models.Order).filter(
+        models.Order.id == order.id, models.Order.payment_status == "Paid",
+        models.Order.status == order.status, models.Order.financial_revision == order.financial_revision,
+    ).update({models.Order.status: request.status,
+              models.Order.financial_revision: models.Order.financial_revision + 1}, synchronize_session=False)
+    if not claimed:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Another kitchen user updated this order; refresh and retry")
+    _audit(db, actor, "order.kitchen_status_updated", order,
+           {"from": previous_status, "to": request.status, "actor_role": actor.role})
+    db.commit()
+    db.refresh(order)
+    return schemas.KitchenOrderResponse.model_validate(order, from_attributes=True)
+
+
 @router.get("/mine", response_model=List[schemas.OrderResponse])
 def get_my_orders(current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user.role != "CUSTOMER":
@@ -195,6 +283,15 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
     if current_user and current_user.role == "STAFF" and order_in.discount_code:
         raise HTTPException(status_code=403, detail="Staff cannot apply discounts")
 
+    try:
+        # SQLite serializes writers. Acquiring the write reservation before pricing
+        # prevents simultaneous orders from upgrading stale read transactions.
+        db.commit()
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Order creation is busy. Please retry.")
+
     priced_items, subtotal = _calculate_items(db, order_in.items)
     discount_code, discount_amount, storefront_total = _price_total(subtotal, order_in.discount_code)
     delivery_fee = round(max(0.0, storefront_total - subtotal + discount_amount), 2) if order_in.sales_channel == "storefront" else 0.0
@@ -204,8 +301,17 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
     tax_amount = round(taxable_base * tax_rate / 100, 2)
     service_charge_amount = round(taxable_base * service_rate / 100, 2)
     total_amount = round(taxable_base + delivery_fee + tax_amount + service_charge_amount, 2)
+    try:
+        business_date = datetime.now(BUSINESS_TIMEZONE).date()
+        queue_number = _allocate_daily_queue_number(db, business_date)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Could not allocate an order queue number. Please retry.")
+
     order = models.Order(
-        order_number=f"ORD-{uuid.uuid4().hex[:8].upper()}",
+        order_number=f"ORD-{business_date:%Y%m%d}-{queue_number:03d}",
+        business_date=business_date,
+        queue_number=queue_number,
         customer_id=None,
         user_id=current_user.id if current_user else None,
         customer_name=(current_user.full_name or current_user.email) if current_user else order_in.customer_name,
@@ -220,6 +326,7 @@ def create_order(order_in: schemas.OrderCreate, db: Session = Depends(get_db), c
         status="Pending",
         payment_status="Unpaid",
         notes=order_in.notes,
+        kitchen_notes=order_in.kitchen_notes,
     )
     try:
         db.add(order)
@@ -388,6 +495,12 @@ def update_order_status(
     if order.status in {"Cancelled", "Completed"} and order_in.status != order.status:
         raise HTTPException(status_code=409, detail="Completed or cancelled orders cannot be reopened")
     previous_status = order.status
+    if staff.role == "STAFF" and order_in.status != "Cancelled":
+        if order.payment_status != "Paid":
+            raise HTTPException(status_code=403, detail="Kitchen staff can only advance paid orders")
+        current_kitchen_status = "New" if order.status == "Pending" else order.status
+        if KITCHEN_NEXT_STATUS.get(current_kitchen_status) != order_in.status:
+            raise HTTPException(status_code=409, detail="Order status must advance one kitchen step at a time")
     if order_in.status == "Cancelled":
         if order.payment_status == "Paid":
             raise HTTPException(status_code=403, detail="Paid orders must be refunded before cancellation")

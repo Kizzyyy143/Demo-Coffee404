@@ -15,6 +15,18 @@ export const formatKHR = (usdAmount) => {
   return `${khr.toLocaleString('en-US', { useGrouping: true, maximumFractionDigits: 0 })} ៛`;
 };
 
+// Daily queue numbers always use international numerals and at least three digits.
+export const formatQueueNumber = (queueNumber) => {
+  const value = Number(queueNumber);
+  if (!Number.isSafeInteger(value) || value < 0) return '';
+  return String(value).padStart(3, '0');
+};
+
+export const formatQueueLabel = (queueNumber) => {
+  const formatted = formatQueueNumber(queueNumber);
+  return formatted ? `QUEUE NO: ${formatted}` : '';
+};
+
 // Dual format uses international digits for both currencies.
 export const formatDualPrice = (usdAmount) => {
   return `${formatUSD(usdAmount)} • ${formatKHR(usdAmount)}`;
